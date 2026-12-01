@@ -29,6 +29,18 @@ Structured output is `:output` (JSON Schema / `schema-protocol` designator) → 
 
 Part of [cl-stack](https://github.com/egao1980/cl-stack).
 
+## Errors
+
+A `llama-cpp:llama-error` never leaves the backend as itself. `generate`,
+`stream-generate`, `embed` and `ensure-llama-cpp-engine` resignal it as a
+`llama-cpp-error` (an `llm-error`; the original is `llama-cpp-error-cause`):
+`llama-cpp-missing-backend` (`llm-missing-backend`: no model path, no native
+library, model load failed), `llama-cpp-context-overflow`
+(`llm-context-overflow`: prompt longer than n_ctx), `llama-cpp-unsupported`
+(`llm-unsupported`: libllamastack ABI too old), else `llama-cpp-error`
+(grammar dead ends, decode failures). Restarts: `retry`, `use-value`.
+Set `LLAMA_CPP_TEST_CHAT_MODEL` to a GGUF to run the model-backed test.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
