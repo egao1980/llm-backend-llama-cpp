@@ -14,6 +14,15 @@
            #:infer-chat-template
            #:json-schema-to-gbnf
            #:*complete-fn*
-           #:*embed-fn*))
+           #:*embed-fn*
+           ;; conditions
+           #:llama-cpp-error
+           #:llama-cpp-error-cause
+           #:llama-cpp-error-status
+           #:llama-cpp-missing-backend
+           #:llama-cpp-context-overflow
+           #:llama-cpp-unsupported
+           #:call-with-llama-cpp-errors
+           #:with-llama-cpp-errors))
 
 (in-package #:llm-backend-llama-cpp)

@@ -1,0 +1,101 @@
+(in-package #:llm-backend-llama-cpp)
+
+;;; llama-error → llm-protocol conditions (egao1980/llm-backend-llama-cpp#9).
+;;;
+;;; Every public entry point (GENERATE, STREAM-GENERATE, EMBED,
+;;; ENSURE-LLAMA-CPP-ENGINE) runs its llama-cpp calls under
+;;; CALL-WITH-LLAMA-CPP-ERRORS, so a LLAMA-CPP:LLAMA-ERROR never leaves the
+;;; backend as itself: it is resignalled as a LLAMA-CPP-ERROR, an LLM-ERROR
+;;; whose CAUSE is the original condition and whose message is its report.
+;;;
+;;;   cause                                       → signalled (also an …)
+;;;   llama-missing-model (no model path)         → llama-cpp-missing-backend (llm-missing-backend)
+;;;   llama-not-loaded (no libllamastack)         → llama-cpp-missing-backend (llm-missing-backend)
+;;;   status :model-load (bad / unreadable GGUF)  → llama-cpp-missing-backend (llm-missing-backend)
+;;;   text says the prompt exceeds n_ctx          → llama-cpp-context-overflow (llm-context-overflow)
+;;;   "requires libllamastack ABI n" (old native) → llama-cpp-unsupported (llm-unsupported)
+;;;   anything else (:invalid, :runtime: grammar
+;;;   dead ends, decode failures, ...)            → llama-cpp-error (llm-error)
+;;;
+;;; The new condition is signalled with ERROR inside RESTART-CASE, so it has
+;;; two restarts: RETRY (llm-protocol's name) runs the entry point again, and
+;;; USE-VALUE returns a supplied value (an LLM-RESPONSE, an LLM-EMBED-RESULT,
+;;; an engine) from it.
+
+(define-condition llama-cpp-error (llm-error)
+  ((cause :initarg :cause :reader llama-cpp-error-cause :initform nil))
+  (:documentation "An LLM-ERROR from llama.cpp. CAUSE is the LLAMA-CPP:LLAMA-ERROR
+that the backend caught; LLM-ERROR-MESSAGE is its report."))
+
+(defun llama-cpp-error-status (condition)
+  "The libllamastack status (:INVALID, :MODEL-LOAD, :RUNTIME, or NIL for a
+Lisp-side check) of CONDITION's cause."
+  (let ((cause (llama-cpp-error-cause condition)))
+    (and (typep cause 'llama-cpp:llama-error)
+         (llama-cpp:llama-error-status cause))))
+
+(define-condition llama-cpp-missing-backend (llm-missing-backend llama-cpp-error) ()
+  (:documentation "No usable llama.cpp engine: no model path, no native library,
+or the GGUF failed to load."))
+
+(define-condition llama-cpp-context-overflow (llm-context-overflow llama-cpp-error) ()
+  (:documentation "The prompt does not fit the engine's n_ctx."))
+
+(define-condition llama-cpp-unsupported (llm-unsupported llama-cpp-error) ()
+  (:documentation "The loaded libllamastack is too old for the request (grammar,
+streaming, parsed grammars)."))
+
+(defun %llama-context-overflow-text-p (text)
+  (and (stringp text)
+       (or (context-overflow-text-p text)
+           (and (search "n_ctx" text) t))))
+
+(defun llama-cpp-error-class (cause)
+  "The class of the LLM condition that wraps CAUSE, a LLAMA-CPP:LLAMA-ERROR
+(table: this file's header)."
+  (let ((status (llama-cpp:llama-error-status cause))
+        (text (llama-cpp:llama-error-message cause)))
+    (cond
+      ((or (typep cause 'llama-cpp:llama-missing-model)
+           (typep cause 'llama-cpp:llama-not-loaded)
+           (eq status :model-load))
+       'llama-cpp-missing-backend)
+      ((%llama-context-overflow-text-p text) 'llama-cpp-context-overflow)
+      ((and (stringp text) (search "libllamastack ABI" text))
+       'llama-cpp-unsupported)
+      (t 'llama-cpp-error))))
+
+(defun llama-cpp-llm-error (cause)
+  "The LLAMA-CPP-ERROR (made, not signalled) for CAUSE."
+  (make-condition (llama-cpp-error-class cause)
+                  :cause cause
+                  :message (let ((*print-pretty* nil))
+                             (princ-to-string cause))))
+
+(defun call-with-llama-cpp-errors (thunk)
+  "THUNK's values. A LLAMA-CPP:LLAMA-ERROR from THUNK unwinds (HANDLER-CASE:
+llama-cpp establishes no restarts) and its LLAMA-CPP-LLM-ERROR is signalled
+with RETRY (call THUNK again) and USE-VALUE (return VALUE). Other conditions,
+LLM-ERRORs included, pass through untouched."
+  (tagbody
+   :retry
+     (let ((condition (handler-case (return-from call-with-llama-cpp-errors
+                                      (funcall thunk))
+                        (llama-cpp:llama-error (cause)
+                          (llama-cpp-llm-error cause)))))
+       (return-from call-with-llama-cpp-errors
+         (restart-case (error condition)
+           (retry ()
+             :report "Retry the llama.cpp call"
+             (go :retry))
+           (use-value (value)
+             :report "Use a supplied value instead"
+             :interactive (lambda ()
+                            (format *query-io* "Value to use: ")
+                            (force-output *query-io*)
+                            (list (read *query-io*)))
+             value))))))
+
+(defmacro with-llama-cpp-errors (&body body)
+  "Run BODY under CALL-WITH-LLAMA-CPP-ERRORS."
+  `(call-with-llama-cpp-errors (lambda () ,@body)))

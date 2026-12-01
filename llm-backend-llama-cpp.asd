@@ -1,10 +1,10 @@
 (defsystem "llm-backend-llama-cpp"
-  :version "0.1.5"
+  :version "0.1.6"
   :description "llm-protocol backend over llama-cpp (ggml-org/llama.cpp)"
   :author "egao1980"
   :license "MIT"
   :depends-on ("llm-protocol"
-               (:version "llama-cpp" "0.1.6")
+               (:version "llama-cpp" "0.2.1")
                "json-protocol"
                "json-backend-jzon")
   :properties
@@ -13,6 +13,7 @@
   :serial t
   :pathname "src"
   :components ((:file "package")
+               (:file "conditions")
                (:file "grammar")
                (:file "chat-template")
                (:file "backend"))
@@ -25,7 +26,8 @@
   :components ((:file "package")
                (:file "grammar-test")
                (:file "chat-template-test")
-               (:file "backend-test"))
+               (:file "backend-test")
+               (:file "errors-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
                (error "tests failed for ~A" (component-name c)))))

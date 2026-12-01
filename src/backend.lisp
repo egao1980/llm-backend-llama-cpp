@@ -38,10 +38,13 @@
   backend)
 
 (defun ensure-llama-cpp-engine (backend)
+  "BACKEND's engine, loaded on first use. A failed load signals a
+LLAMA-CPP-MISSING-BACKEND (conditions.lisp)."
   (or (llama-cpp-engine backend)
-      (setf (llama-cpp-engine backend)
-            (llama-cpp:load-engine :model-path (llama-cpp-model-path backend)
-                                   :n-ctx (llama-cpp-n-ctx backend)))))
+      (with-llama-cpp-errors
+        (setf (llama-cpp-engine backend)
+              (llama-cpp:load-engine :model-path (llama-cpp-model-path backend)
+                                     :n-ctx (llama-cpp-n-ctx backend))))))
 
 (defmethod backend-model ((backend llama-cpp-backend))
   (or (llama-cpp-model-path backend)
@@ -202,42 +205,46 @@
                           :total-tokens (and pt ct (+ pt ct)))))
 
 (defmethod generate ((backend llama-cpp-backend) turns &key model settings tools
-                     tool-choice output)
+                                                         tool-choice output)
   (declare (ignore output))
-  (let* ((settings (coerce-settings settings))
-         (tools (%effective-tools tools tool-choice)))
-    (multiple-value-bind (text pt ct)
-        (%invoke-complete backend turns settings
-                          :tools tools :tool-choice tool-choice)
-      (multiple-value-bind (finish parts)
-          (%parse-complete-text text tools)
-        (%make-complete-response backend model text pt ct parts finish)))))
+  (with-llama-cpp-errors
+    (let* ((settings (coerce-settings settings))
+           (tools (%effective-tools tools tool-choice)))
+      (multiple-value-bind (text pt ct)
+          (%invoke-complete backend turns settings
+                            :tools tools :tool-choice tool-choice)
+        (multiple-value-bind (finish parts)
+            (%parse-complete-text text tools)
+          (%make-complete-response backend model text pt ct parts finish))))))
 
 (defmethod stream-generate ((backend llama-cpp-backend) turns &key model settings
-                            tools tool-choice on-part output)
+                                                                tools tool-choice on-part output)
   (declare (ignore output))
-  (let* ((settings (coerce-settings settings))
-         (tools (%effective-tools tools tool-choice))
-         (parts '()))
-    (multiple-value-bind (text pt ct)
-        (%invoke-complete backend turns settings
-                          :tools tools :tool-choice tool-choice
-                          :on-token (lambda (piece)
-                                      (let ((part (make-llm-text-part
-                                                   :text (or piece ""))))
-                                        (push part parts)
-                                        (when on-part
-                                          (funcall on-part part))
-                                        nil)))
-      (if tools
-          (multiple-value-bind (finish parsed)
-              (%parse-complete-text text tools)
-            (when (eq finish :tool-use)
-              (dolist (p parsed)
-                (when on-part (funcall on-part p))))
-            (%make-complete-response backend model text pt ct parsed finish))
-          (%make-complete-response backend model text pt ct
-                                   (and parts (nreverse parts)))))))
+  ;; A llama-error after some tokens (a grammar dead end mid-stream) comes back
+  ;; from COMPLETE inside this extent, so it is translated like any other.
+  (with-llama-cpp-errors
+    (let* ((settings (coerce-settings settings))
+           (tools (%effective-tools tools tool-choice))
+           (parts '()))
+      (multiple-value-bind (text pt ct)
+          (%invoke-complete backend turns settings
+                            :tools tools :tool-choice tool-choice
+                            :on-token (lambda (piece)
+                                        (let ((part (make-llm-text-part
+                                                     :text (or piece ""))))
+                                          (push part parts)
+                                          (when on-part
+                                            (funcall on-part part))
+                                          nil)))
+        (if tools
+            (multiple-value-bind (finish parsed)
+                (%parse-complete-text text tools)
+              (when (eq finish :tool-use)
+                (dolist (p parsed)
+                  (when on-part (funcall on-part p))))
+              (%make-complete-response backend model text pt ct parsed finish))
+            (%make-complete-response backend model text pt ct
+                                     (and parts (nreverse parts))))))))
 
 (defmethod list-models ((backend llama-cpp-backend) &key)
   (list (make-llm-model-info
@@ -254,21 +261,22 @@
     (t (subseq vec 0 dimensions))))
 
 (defmethod embed ((backend llama-cpp-backend) inputs &key model dimensions
-                  encoding-format)
+                                                       encoding-format)
   (when (and encoding-format
              (not (member encoding-format '(:float "float") :test #'equal)))
     (error 'llm-unsupported
            :message (format nil "llama.cpp embeddings are float-only, got ~s"
                             encoding-format)))
-  (let* ((texts (coerce-embed-inputs inputs))
-         (engine (ensure-llama-cpp-engine backend)))
-    (multiple-value-bind (vecs dim tokens)
-        (funcall *embed-fn* engine texts)
-      (declare (ignore dim))
-      (make-llm-embed-result
-       :embeddings (loop for v in vecs for i from 0
-                         collect (make-llm-embedding
-                                  :vector (%slice-embedding v dimensions)
-                                  :index i))
-       :model (or model (backend-model backend))
-       :usage (make-llm-usage :input-tokens tokens :total-tokens tokens)))))
+  (with-llama-cpp-errors
+    (let* ((texts (coerce-embed-inputs inputs))
+           (engine (ensure-llama-cpp-engine backend)))
+      (multiple-value-bind (vecs dim tokens)
+          (funcall *embed-fn* engine texts)
+        (declare (ignore dim))
+        (make-llm-embed-result
+         :embeddings (loop for v in vecs for i from 0
+                           collect (make-llm-embedding
+                                    :vector (%slice-embedding v dimensions)
+                                    :index i))
+         :model (or model (backend-model backend))
+         :usage (make-llm-usage :input-tokens tokens :total-tokens tokens))))))
