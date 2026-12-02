@@ -17,7 +17,7 @@
            #:*embed-fn*
            ;; conditions
            #:llama-cpp-error
-           #:llama-cpp-error-cause
+           #:llama-cpp-error-cause        ; deprecated 0.2.0: llm-error-cause
            #:llama-cpp-error-status
            #:llama-cpp-missing-backend
            #:llama-cpp-context-overflow

@@ -6,7 +6,8 @@
 ;;; ENSURE-LLAMA-CPP-ENGINE) runs its llama-cpp calls under
 ;;; CALL-WITH-LLAMA-CPP-ERRORS, so a LLAMA-CPP:LLAMA-ERROR never leaves the
 ;;; backend as itself: it is resignalled as a LLAMA-CPP-ERROR, an LLM-ERROR
-;;; whose CAUSE is the original condition and whose message is its report.
+;;; whose CAUSE (LLM-ERROR-CAUSE, llm-protocol 0.9.0) is the original condition
+;;; and whose message is its report.
 ;;;
 ;;;   cause                                       → signalled (also an …)
 ;;;   llama-missing-model (no model path)         → llama-cpp-missing-backend (llm-missing-backend)
@@ -22,15 +23,19 @@
 ;;; USE-VALUE returns a supplied value (an LLM-RESPONSE, an LLM-EMBED-RESULT,
 ;;; an engine) from it.
 
-(define-condition llama-cpp-error (llm-error)
-  ((cause :initarg :cause :reader llama-cpp-error-cause :initform nil))
-  (:documentation "An LLM-ERROR from llama.cpp. CAUSE is the LLAMA-CPP:LLAMA-ERROR
-that the backend caught; LLM-ERROR-MESSAGE is its report."))
+(define-condition llama-cpp-error (llm-error) ()
+  (:documentation "An LLM-ERROR from llama.cpp. LLM-ERROR-CAUSE is the
+LLAMA-CPP:LLAMA-ERROR that the backend caught; LLM-ERROR-MESSAGE is its report."))
+
+(defun llama-cpp-error-cause (condition)
+  "Deprecated since 0.2.0, removed in 0.3.0: use LLM-PROTOCOL:LLM-ERROR-CAUSE.
+The cause of CONDITION, an LLM-ERROR."
+  (llm-error-cause condition))
 
 (defun llama-cpp-error-status (condition)
   "The libllamastack status (:INVALID, :MODEL-LOAD, :RUNTIME, or NIL for a
 Lisp-side check) of CONDITION's cause."
-  (let ((cause (llama-cpp-error-cause condition)))
+  (let ((cause (llm-error-cause condition)))
     (and (typep cause 'llama-cpp:llama-error)
          (llama-cpp:llama-error-status cause))))
 

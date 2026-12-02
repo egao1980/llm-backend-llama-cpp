@@ -1,9 +1,9 @@
 (defsystem "llm-backend-llama-cpp"
-  :version "0.1.6"
+  :version "0.2.0"
   :description "llm-protocol backend over llama-cpp (ggml-org/llama.cpp)"
   :author "egao1980"
   :license "MIT"
-  :depends-on ("llm-protocol"
+  :depends-on ((:version "llm-protocol" "0.9.0")
                (:version "llama-cpp" "0.2.1")
                "json-protocol"
                "json-backend-jzon")

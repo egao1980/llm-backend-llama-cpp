@@ -33,7 +33,8 @@ Part of [cl-stack](https://github.com/egao1980/cl-stack).
 
 A `llama-cpp:llama-error` never leaves the backend as itself. `generate`,
 `stream-generate`, `embed` and `ensure-llama-cpp-engine` resignal it as a
-`llama-cpp-error` (an `llm-error`; the original is `llama-cpp-error-cause`):
+`llama-cpp-error` (an `llm-error`; the original is `llm-error-cause`, llm-protocol
+0.9.0; `llama-cpp-error-cause` is a deprecated alias, removed in 0.3.0):
 `llama-cpp-missing-backend` (`llm-missing-backend`: no model path, no native
 library, model load failed), `llama-cpp-context-overflow`
 (`llm-context-overflow`: prompt longer than n_ctx), `llama-cpp-unsupported`
