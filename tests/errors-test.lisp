@@ -36,7 +36,7 @@
       (ok (typep c 'llm-backend-llama-cpp:llama-cpp-error))
       (ok (not (typep c 'llm-missing-backend)))
       (ok (not (typep c 'llm-context-overflow)))
-      (ok (typep (llm-backend-llama-cpp:llama-cpp-error-cause c)
+      (ok (typep (llm-error-cause c)
                  'llama-cpp:llama-error))
       (ok (eq :runtime (llm-backend-llama-cpp:llama-cpp-error-status c)))
       (ok (search "Unexpected empty grammar stack" (llm-error-message c)))
@@ -51,7 +51,7 @@
                                                       :message "grammar parse failed"))
                        (error original)))
       (let ((c (%caught (lambda () (generate (%backend) "hi")))))
-        (ok (eq original (llm-backend-llama-cpp:llama-cpp-error-cause c)))))))
+        (ok (eq original (llm-error-cause c)))))))
 
 (deftest generate-n-ctx-is-context-overflow
   (%with-complete ((%failing-complete :invalid
@@ -89,7 +89,7 @@
                                            :on-part (lambda (p) (push p seen)))))))
         (ok (typep c 'llm-backend-llama-cpp:llama-cpp-error))
         (ok (= 2 (length seen)))
-        (ok (typep (llm-backend-llama-cpp:llama-cpp-error-cause c)
+        (ok (typep (llm-error-cause c)
                    'llama-cpp:llama-error))))))
 
 (deftest embed-error-is-llm-error
@@ -135,7 +135,7 @@
          (c (%caught (lambda () (generate b "hi")))))
     (ok (typep c 'llm-backend-llama-cpp:llama-cpp-missing-backend))
     (ok (typep c 'llm-missing-backend))
-    (ok (typep (llm-backend-llama-cpp:llama-cpp-error-cause c) 'llama-cpp:llama-error))
+    (ok (typep (llm-error-cause c) 'llama-cpp:llama-error))
     (ok (eq :model-load (llm-backend-llama-cpp:llama-cpp-error-status c)))
     (ok (signals (llm-backend-llama-cpp:ensure-llama-cpp-engine b) 'llm-missing-backend))
     (ok (signals (embed b "hi") 'llm-missing-backend))))
@@ -147,7 +147,7 @@
                           (generate (make-instance 'llm-backend-llama-cpp:llama-cpp-backend)
                                     "hi")))))
         (ok (typep c 'llm-missing-backend))
-        (ok (typep (llm-backend-llama-cpp:llama-cpp-error-cause c)
+        (ok (typep (llm-error-cause c)
                    'llama-cpp:llama-missing-model)))))
 
 ;;; --- native: needs a model --------------------------------------------------
@@ -168,3 +168,11 @@
                                                  :max-tokens 4))
                             'llm-error))
             (llm-backend-llama-cpp:close-llama-cpp-backend b))))))
+
+(deftest llama-cpp-error-cause-alias
+  ;; Deprecated alias (0.2.0, removed in 0.3.0) reads the llm-error slot.
+  (let* ((original (make-condition 'llama-cpp:llama-error :status :runtime
+                                                          :message "boom"))
+         (c (llm-backend-llama-cpp::llama-cpp-llm-error original)))
+    (ok (eq original (llm-error-cause c)))
+    (ok (eq original (llm-backend-llama-cpp:llama-cpp-error-cause c)))))
