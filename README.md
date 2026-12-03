@@ -1,8 +1,8 @@
 # llm-backend-llama-cpp
 
-[`llm-protocol`](https://github.com/egao1980/llm-protocol) backend over native [`llama-cpp`](https://github.com/egao1980/llama-cpp) 0.1.6 (`ggml-org/llama.cpp`). Not HTTP.
+[`llm-protocol`](https://github.com/egao1980/llm-protocol) backend over native [`llama-cpp`](https://github.com/egao1980/llama-cpp) 0.2.4 (`ggml-org/llama.cpp`). Not HTTP.
 
-`generate` / `stream-generate` → `llama_stack_complete` / `_ex` / `_stream`. A lone user turn is still raw text (`generate b "hi"`). Chat turns (`:system`, multi-turn, `:tools`) go through `apply-chat-template`. Extra / slot `:chat-template` is `:auto` (default) | `:none` | `:plain` | `:chatml` | `:llama3`. `:auto` infers from the GGUF path (`qwen` → ChatML, `llama3` → Llama-3 headers) and falls back to `system:` / `user:` / `assistant:` (`:plain`). Raw GGUF Jinja is not parsed — that needs llama-stack ABI 5. Explicit `:chatml` wraps a lone user turn; `:none` never does. With `:tools`, the tool list is merged into the system turn and GBNF-constrains `{name,arguments}` / `{content}` (llama.cpp ABI has no tool API). Extra `:grammar` still wins over `:output` and over tools. `stream-generate` calls `on-part` with each detok `llm-text-part` (and the parsed tool call at the end). `respond` falls back to `generate`. `embed` → `llama_stack_embed` (GGUF families llama.cpp actually loads — `bert`, `qwen3`, …).
+`generate` / `stream-generate` → `llama_stack_complete` / `_ex` / `_stream`. Turns go through a chat template, chosen by extra / slot `:chat-template` (see [Chat templates](#chat-templates)). With `:tools`, GBNF constrains the reply to `{name,arguments}` / `{content}` (the llama.cpp ABI has no tool API). Extra `:grammar` still wins over `:output` and over tools. `stream-generate` calls `on-part` with each detok `llm-text-part` (and the parsed tool call at the end). `respond` falls back to `generate`. `embed` → `llama_stack_embed` (GGUF families llama.cpp actually loads — `bert`, `qwen3`, …).
 
 Structured output is `:output` (JSON Schema / `schema-protocol` designator) → GBNF. Raw GBNF is backend-local via `extra` or `llama-cpp-settings` — not an `llm-protocol` field.
 
@@ -29,6 +29,32 @@ Structured output is `:output` (JSON Schema / `schema-protocol` designator) → 
 
 Part of [cl-stack](https://github.com/egao1980/cl-stack).
 
+## Chat templates
+
+`:chat-template` (backend slot, or `llama-cpp-settings :chat-template`) is one of:
+
+| Value | Prompt |
+|-------|--------|
+| `:auto` (default) | the model's own template from the GGUF when it has one; otherwise the heuristic below |
+| `:gguf`, `'(:gguf "tool_use")` | the GGUF's (named) template; a model without it signals `llama-cpp-template-missing` |
+| a Jinja string | that template |
+| `:chatml`, `:llama3`, `:plain`, `:none` | the hand-written family formats |
+
+The heuristic (`:auto` without a GGUF template): a lone user turn without tools is sent as raw text, otherwise the family comes from the model path (`qwen` → ChatML, `llama3` → Llama-3 headers, else `system:` / `user:` / `assistant:`) and the tool list is merged into the system turn.
+
+**0.3.0 changes `:auto`'s output for models whose GGUF has a chat template**: the prompt is now that template rendered as transformers' `apply_chat_template` renders it, where 0.2 sent a guessed format (and a lone user turn as raw text). The new prompt is the one the model was trained on. Pass `:chat-template :none` (or a family) to get the old behaviour.
+
+Templates are rendered by [template-backend-jinja](https://github.com/egao1980/template-backend-jinja)'s `:hf-chat` environment, which matches transformers byte for byte. The context is what transformers passes: `messages`, `tools`, `add_generation_prompt` (true), `bos_token` / `eos_token` (from the vocabulary, llama-cpp's `model-bos-token` / `model-eos-token`), plus `llama-cpp-settings :chat-template-kwargs` (`'(:enable-thinking nil)` → `enable_thinking`). As in llama.cpp, a BOS the template writes first is dropped when the tokenizer adds one itself.
+
+Turns map to transformers' messages: `:system` / `:user` → `{role, content}`; `:assistant` → `{role, content, reasoning_content (thinking), tool_calls: [{id, type: "function", function: {name, arguments}}]}` with the arguments decoded to an object; each tool result → `{role: "tool", tool_call_id, name, content}` (the name comes from the matching tool call when the result has none). Tools → `{type: "function", function: {name, description, parameters}}`. `chat-template-messages`, `chat-template-tools` and `render-jinja-chat-template` are exported.
+
+A GGUF template is untrusted input: it renders under template-protocol's `:untrusted` profile with `*chat-template-limits*` (loop iterations, recursion, output size). A template that fails (syntax, render error, its own `raise_exception`, a limit) signals `llama-cpp-template-error`, an `llm-error` whose `llm-error-cause` is the template-protocol condition. Restarts: `use-heuristic-template` (the function of that name invokes it) and `use-value` (a prompt string).
+
+```lisp
+(handler-bind ((llama-cpp-template-error #'use-heuristic-template))
+  (generate b turns))
+```
+
 ## Errors
 
 A `llama-cpp:llama-error` never leaves the backend as itself. `generate`,
@@ -40,7 +66,7 @@ library, model load failed), `llama-cpp-context-overflow`
 (`llm-context-overflow`: prompt longer than n_ctx), `llama-cpp-unsupported`
 (`llm-unsupported`: libllamastack ABI too old), else `llama-cpp-error`
 (grammar dead ends, decode failures). Restarts: `retry`, `use-value`.
-Set `LLAMA_CPP_TEST_CHAT_MODEL` to a GGUF to run the model-backed test.
+Model-backed tests: `LLAMA_CPP_TEST_MODEL` (stories260K, no chat template; CI fetches it) and `LLAMA_CPP_TEST_CHAT_MODEL` (SmolLM2-135M-Instruct, local only); each skips when unset. The expected template outputs in `tests/jinja-cases.sexp` come from transformers via `tools/gen_chat_template_cases.py`; the tests never run Python. The chat templates in `tests/templates/` keep their Apache-2.0 licence (`tests/templates/NOTICE`).
 
 ## License
 

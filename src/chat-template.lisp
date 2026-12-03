@@ -1,6 +1,8 @@
 (in-package #:llm-backend-llama-cpp)
 
-;;; Known families only. GGUF Jinja (minja / llama-server --jinja) is ABI 5+.
+;;; Hand-written family templates (the heuristic): :chatml, :llama3, :plain,
+;;; :none. The model's own Jinja template (:gguf) and Jinja source strings go
+;;; through jinja-template.lisp.
 ;;; llama_tokenize(..., add_special=true) already prepends BOS — do not emit
 ;;; <|begin_of_text|> in the Llama-3 template.
 
@@ -14,9 +16,22 @@
               (null (rest ts))
               (eq (llm-turn-role (first ts)) :user)))))
 
+(defun %gguf-spec-p (spec)
+  (or (eq spec :gguf) (and (consp spec) (eq (car spec) :gguf))))
+
+(defun %gguf-spec-name (spec)
+  "The template name of a (:gguf NAME) spec, NIL for the default template."
+  (and (consp spec) (second spec)))
+
 (defun %normalize-chat-template (value)
+  "VALUE as :auto, :none, :plain, :chatml, :llama3, :gguf, (:gguf NAME) or a
+Jinja source string."
   (cond
     ((null value) :auto)
+    ((and (consp value) (member (car value) '(:gguf "gguf") :test #'equalp)
+          (null (cddr value))
+          (or (null (second value)) (stringp (second value))))
+     (if (second value) (list :gguf (second value)) :gguf))
     ((or (keywordp value) (stringp value))
      (let ((s (string-downcase (if (keywordp value) (symbol-name value) value))))
        (cond
@@ -25,10 +40,11 @@
          ((string= s "plain") :plain)
          ((string= s "chatml") :chatml)
          ((or (string= s "llama3") (string= s "llama-3")) :llama3)
+         ((string= s "gguf") :gguf)
          ((keywordp value) value)
          (t value))))
     (t (error 'llm-error
-              :message (format nil "chat-template must be a keyword or string, got ~s"
+              :message (format nil "chat-template must be a keyword, a string or (:gguf name), got ~s"
                                value)))))
 
 (defun infer-chat-template (model)
@@ -141,13 +157,24 @@
     (when add-generation-prompt
       (format o "<|start_header_id|>assistant<|end_header_id|>~%~%"))))
 
-(defun apply-chat-template (turns &key (template :plain) tools (add-generation-prompt t))
-  "Render TURNS with a known family template. TOOLS merge into the system turn.
-   TEMPLATE is :none | :plain | :chatml | :llama3. Raw Jinja is not parsed."
+(defun apply-chat-template (turns &key (template :plain) tools (add-generation-prompt t)
+                                       bos-token eos-token kwargs)
+  "Render TURNS with TEMPLATE: a family (:none | :plain | :chatml | :llama3,
+   TOOLS merged into the system turn) or Jinja source (a string that is not a
+   family name), rendered as transformers does with BOS-TOKEN, EOS-TOKEN and
+   KWARGS (RENDER-JINJA-CHAT-TEMPLATE). :auto and :gguf need the model:
+   GENERATE resolves them."
   (let ((spec (%normalize-chat-template template)))
     (when (stringp spec)
+      (return-from apply-chat-template
+        (render-jinja-chat-template spec turns
+                                    :tools tools
+                                    :add-generation-prompt add-generation-prompt
+                                    :bos-token bos-token :eos-token eos-token
+                                    :kwargs kwargs)))
+    (when (or (eq spec :auto) (%gguf-spec-p spec))
       (error 'llm-error
-             :message (format nil "chat-template Jinja is not supported yet; pass :chatml, :llama3, :plain, :none, or :auto, got ~s"
+             :message (format nil "apply-chat-template ~s needs the model: use generate"
                               template)))
     (ecase spec
       (:none
@@ -159,7 +186,4 @@
       (:chatml
        (%format-chatml-prompt (%turns-with-tools turns tools) add-generation-prompt))
       (:llama3
-       (%format-llama3-prompt (%turns-with-tools turns tools) add-generation-prompt))
-      (:auto
-       (error 'llm-error
-              :message "apply-chat-template :auto needs infer-chat-template / generate")))))
+       (%format-llama3-prompt (%turns-with-tools turns tools) add-generation-prompt)))))

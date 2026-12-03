@@ -1,0 +1,8 @@
+Chat templates used as test data (not part of the loaded system), copied
+as published on the Hugging Face Hub, via template-backend-jinja's corpus.
+Each keeps its own licence; the Apache License 2.0 text is LICENSE-Apache-2.0.
+
+  smollm2.jinja       HuggingFaceTB/SmolLM2-1.7B-Instruct @ 31b70e2e869a7173562077fd711b654946d38674  Apache-2.0
+  qwen2.5.jinja       Qwen/Qwen2.5-7B-Instruct @ a09a35458c702b33eeacc393d103063234e8bc28  Apache-2.0
+  qwen3.jinja         Qwen/Qwen3-8B @ b968826d9c46dd6066d109eabc6255188de91218  Apache-2.0
+  mistral-v0.3.jinja  mistralai/Mistral-7B-Instruct-v0.3 @ c170c708c41dac9275d15a8fff4eca08d52bab71  Apache-2.0

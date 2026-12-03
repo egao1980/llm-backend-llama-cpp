@@ -17,7 +17,10 @@
    (n-ctx :initarg :n-ctx :accessor llama-cpp-n-ctx :initform 2048)
    (engine :initarg :engine :accessor llama-cpp-engine :initform nil)
    (chat-template :initarg :chat-template :accessor llama-cpp-chat-template
-                  :initform :auto)))
+                  :initform :auto)
+   (template-env :initform nil :accessor %template-env
+                 :documentation "MAKE-CHAT-TEMPLATE-ENVIRONMENT, made on first use;
+it caches the compiled chat template.")))
 
 (defun make-llama-cpp-backend (&key model-path n-ctx engine (chat-template :auto))
   (make-instance 'llama-cpp-backend
@@ -141,24 +144,104 @@ LLAMA-CPP-MISSING-BACKEND (conditions.lisp)."
                "root"))
       (t (values nil nil)))))
 
-(defun %effective-chat-template (backend settings turns tools)
+;;; Chat template resolution. The spec comes from the settings' extra
+;;; :chat-template, else the backend's. Then:
+;;;   :none                 raw text for a lone user turn, else :plain
+;;;   :auto                 the GGUF's own template when it has one, else the
+;;;                         heuristic: a lone user turn (no tools) raw, else
+;;;                         INFER-CHAT-TEMPLATE of the model path
+;;;   :gguf, (:gguf NAME)   the GGUF's (named) template, else
+;;;                         LLAMA-CPP-TEMPLATE-MISSING
+;;;   Jinja source string   that template
+;;;   a family keyword      that family; a lone user turn stays raw unless
+;;;                         the settings asked for the family
+;;; Rendering a Jinja template is wrapped in a USE-HEURISTIC-TEMPLATE restart.
+
+(defun %requested-chat-template (backend settings)
+  "→ (values spec from-settings-p)"
   (let* ((extra (and settings (llm-settings-extra settings)))
          (raw (%extra-get extra :chat-template))
-         (from-extra (if (null raw) :auto (%normalize-chat-template raw)))
-         (explicit (not (eq from-extra :auto)))
-         (from-backend (%normalize-chat-template
-                        (or (llama-cpp-chat-template backend) :auto)))
-         (spec (if explicit from-extra from-backend)))
-    (cond
-      ((eq spec :none) :none)
-      ((and (not explicit) (%lone-user-p turns tools)) :none)
-      ((eq spec :auto) (infer-chat-template (backend-model backend)))
-      (t spec))))
+         (from-extra (if (null raw) :auto (%normalize-chat-template raw))))
+    (if (eq from-extra :auto)
+        (values (%normalize-chat-template (or (llama-cpp-chat-template backend) :auto))
+                nil)
+        (values from-extra t))))
+
+(defun %heuristic-prompt (backend turns tools)
+  (apply-chat-template turns
+                       :template (if (%lone-user-p turns tools)
+                                     :none
+                                     (infer-chat-template (backend-model backend)))
+                       :tools tools))
+
+(defun %real-engine (backend)
+  (let ((engine (ensure-llama-cpp-engine backend)))
+    (and (llama-cpp:llama-engine-p engine) engine)))
+
+(defun %gguf-template (backend name)
+  "The GGUF's chat template (NAME: a named one), or NIL. NIL too for an engine
+that is not a LLAMA-CPP:LLAMA-ENGINE (tests inject those)."
+  (let ((engine (%real-engine backend)))
+    (and engine
+         (with-llama-cpp-errors
+           (llama-cpp:model-chat-template engine :name name)))))
+
+(defun %render-jinja (backend source turns tools settings)
+  "SOURCE rendered over TURNS with the model's special tokens, under the
+USE-HEURISTIC-TEMPLATE restart."
+  (let ((engine (%real-engine backend))
+        (kwargs (%extra-get (and settings (llm-settings-extra settings))
+                            :chat-template-kwargs)))
+    (restart-case
+        (multiple-value-bind (bos eos adds-bos adds-eos)
+            (if engine
+                (with-llama-cpp-errors
+                  (values (llama-cpp:model-bos-token engine)
+                          (llama-cpp:model-eos-token engine)
+                          (llama-cpp:model-adds-bos-p engine)
+                          (llama-cpp:model-adds-eos-p engine)))
+                (values nil nil nil nil))
+          (render-jinja-chat-template
+           source turns
+           :tools tools
+           :bos-token bos :eos-token eos
+           :strip-bos adds-bos :strip-eos adds-eos
+           :kwargs kwargs
+           :env (or (%template-env backend)
+                    (setf (%template-env backend)
+                          (make-chat-template-environment)))))
+      (use-heuristic-template ()
+        :report "Use the heuristic chat template (:chatml / :llama3 / :plain) instead"
+        (%heuristic-prompt backend turns tools)))))
 
 (defun %prompt (backend turns tools settings)
-  (apply-chat-template turns
-                       :template (%effective-chat-template backend settings turns tools)
-                       :tools tools))
+  (multiple-value-bind (spec from-settings) (%requested-chat-template backend settings)
+    (cond
+      ((eq spec :none) (apply-chat-template turns :template :none :tools tools))
+      ((eq spec :auto)
+       (let ((source (%gguf-template backend nil)))
+         (if source
+             (%render-jinja backend source turns tools settings)
+             (%heuristic-prompt backend turns tools))))
+      ((%gguf-spec-p spec)
+       (let* ((name (%gguf-spec-name spec))
+              (source (%gguf-template backend name)))
+         (if source
+             (%render-jinja backend source turns tools settings)
+             (restart-case
+                 (%signal-with-use-value
+                  (make-condition
+                   'llama-cpp-template-missing
+                   :message (format nil "~a has no chat template~@[ named ~s~] (tokenizer.chat_template~@[.~a~])"
+                                    (or (backend-model backend) "the model")
+                                    name name)))
+               (use-heuristic-template ()
+                 :report "Use the heuristic chat template (:chatml / :llama3 / :plain) instead"
+                 (%heuristic-prompt backend turns tools))))))
+      ((stringp spec) (%render-jinja backend spec turns tools settings))
+      ((and (not from-settings) (%lone-user-p turns tools))
+       (apply-chat-template turns :template :none :tools tools))
+      (t (apply-chat-template turns :template spec :tools tools)))))
 
 (defun %parse-complete-text (text tools)
   (if (null tools)
