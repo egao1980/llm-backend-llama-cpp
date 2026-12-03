@@ -48,12 +48,14 @@ Templates are rendered by [template-backend-jinja](https://github.com/egao1980/t
 
 Turns map to transformers' messages: `:system` / `:user` → `{role, content}`; `:assistant` → `{role, content, reasoning_content (thinking), tool_calls: [{id, type: "function", function: {name, arguments}}]}` with the arguments decoded to an object; each tool result → `{role: "tool", tool_call_id, name, content}` (the name comes from the matching tool call when the result has none). Tools → `{type: "function", function: {name, description, parameters}}`. `chat-template-messages`, `chat-template-tools` and `render-jinja-chat-template` are exported.
 
-A GGUF template is untrusted input: it renders under template-protocol's `:untrusted` profile with `*chat-template-limits*` (loop iterations, recursion, output size). A template that fails (syntax, render error, its own `raise_exception`, a limit) signals `llama-cpp-template-error`, an `llm-error` whose `llm-error-cause` is the template-protocol condition. Restarts: `use-heuristic-template` (the function of that name invokes it) and `use-value` (a prompt string).
+A GGUF template is untrusted input: it renders under template-protocol's `:untrusted` profile with template-backend-jinja's default limits (`template-backend-jinja:*default-limits*`: loop iterations, recursion, output and value size, integer digits). To change them, bind `*chat-template-limits*` (default `nil`) to a plist such as `'(:output-size 4000000)`, or pass `:limits` to `render-jinja-chat-template`; its keys replace the defaults key by key for each render. A template that fails (syntax, render error, its own `raise_exception`, a limit) signals `llama-cpp-template-error`, an `llm-error` whose `llm-error-cause` is the template-protocol condition. Restarts: `use-heuristic-template` (the function of that name invokes it) and `use-value` (a prompt string).
 
 ```lisp
 (handler-bind ((llama-cpp-template-error #'use-heuristic-template))
   (generate b turns))
 ```
+
+**0.3.1**: `*chat-template-limits*` defaults to `nil`, so the template-backend-jinja 0.2.0 defaults apply (output size 16M characters where 0.3.0 capped it at 4M; value size and integer digits are now limited too).
 
 ## Errors
 

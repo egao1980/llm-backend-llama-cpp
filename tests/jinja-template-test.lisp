@@ -166,6 +166,46 @@
                 "{{ raise_exception('no') }}" (list (user-turn "q")))))
       "USE-VALUE"))
 
+(deftest chat-template-limits-default-and-override
+  (ok (null llm-backend-llama-cpp:*chat-template-limits*)
+      "NIL by default: template-backend-jinja's limits")
+  (let ((loop-200 "{% for i in range(200) %}x{% endfor %}"))
+    (ok (typep (%template-error-cause
+                (lambda ()
+                  (llm-backend-llama-cpp:render-jinja-chat-template
+                   "{% for i in range(1000) %}{% for j in range(1000) %}{% endfor %}{% endfor %}"
+                   (list (user-turn "q")))))
+               'template-protocol:template-limit-exceeded)
+        "runaway loop under the default limits")
+    (ok (= 200 (length (llm-backend-llama-cpp:render-jinja-chat-template
+                        loop-200 (list (user-turn "q")))))
+        "a small loop renders under the defaults")
+    (ok (typep (%template-error-cause
+                (lambda ()
+                  (let ((llm-backend-llama-cpp:*chat-template-limits*
+                          '(:loop-iterations 100)))
+                    (llm-backend-llama-cpp:render-jinja-chat-template
+                     loop-200 (list (user-turn "q"))))))
+               'template-protocol:template-limit-exceeded)
+        "*chat-template-limits* overrides a default")
+    (ok (typep (%template-error-cause
+                (lambda ()
+                  (llm-backend-llama-cpp:render-jinja-chat-template
+                   loop-200 (list (user-turn "q")) :limits '(:output-size 50))))
+               'template-protocol:template-limit-exceeded)
+        ":limits overrides a default for one render")
+    (let ((env (llm-backend-llama-cpp:make-chat-template-environment)))
+      (ok (typep (%template-error-cause
+                  (lambda ()
+                    (llm-backend-llama-cpp:render-jinja-chat-template
+                     loop-200 (list (user-turn "q"))
+                     :env env :limits '(:loop-iterations 100))))
+                 'template-protocol:template-limit-exceeded)
+          "override applies with a cached environment")
+      (ok (= 200 (length (llm-backend-llama-cpp:render-jinja-chat-template
+                          loop-200 (list (user-turn "q")) :env env)))
+          "and only to that render"))))
+
 (deftest apply-renders-jinja-string
   (ok (equal "[user]hi"
              (llm-backend-llama-cpp:apply-chat-template
