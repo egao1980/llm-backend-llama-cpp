@@ -38,17 +38,18 @@
 ;;;
 ;;; Templates come from model files, so they are untrusted: rendered under
 ;;; template-protocol's :untrusted profile (template-backend-jinja's
-;;; environments always are) with *CHAT-TEMPLATE-LIMITS*. template-protocol
-;;; sets no default limits, so these are ours.
+;;; environments always are) with template-backend-jinja's *DEFAULT-LIMITS*;
+;;; *CHAT-TEMPLATE-LIMITS* (default NIL) overrides them key by key per render.
 ;;;
 ;;; As llama.cpp does, a BOS that the template writes first is dropped when the
 ;;; tokenizer adds one itself (COMPLETE tokenizes with add_special = true), and
 ;;; likewise an EOS at the end.
 
-(defvar *chat-template-limits*
-  '(:loop-iterations 100000 :recursion 64 :include-depth 4 :output-size 4000000)
-  "template-protocol limits for rendering a chat template (an environment's
-:LIMITS plist). A render that crosses one signals LLAMA-CPP-TEMPLATE-ERROR.")
+(defvar *chat-template-limits* nil
+  "NIL (template-backend-jinja's *DEFAULT-LIMITS* apply) or a template-protocol
+limits plist whose keys replace those defaults key by key for each chat
+template render, e.g. (:output-size 4000000). A render that crosses a limit
+signals LLAMA-CPP-TEMPLATE-ERROR.")
 
 (defun %dict (&rest kvs)
   "An EQUAL hash table of KVS in order (the template data model; insertion
@@ -175,9 +176,10 @@ hash table of template variables."
     h))
 
 (defun make-chat-template-environment ()
-  "A template-backend-jinja :hf-chat environment (untrusted) with
-*CHAT-TEMPLATE-LIMITS*. It caches compiled templates; a backend keeps one."
-  (template-backend-jinja:make-hf-chat-environment :limits *chat-template-limits*))
+  "A template-backend-jinja :hf-chat environment (untrusted, with the
+backend's default limits). It caches compiled templates; a backend keeps one.
+*CHAT-TEMPLATE-LIMITS* applies per render, so it need not be bound here."
+  (template-backend-jinja:make-hf-chat-environment))
 
 (defun %strip-special (text bos eos strip-bos strip-eos)
   (let ((start (if (and strip-bos bos (plusp (length bos))
@@ -195,18 +197,21 @@ hash table of template variables."
         (subseq text start (max start end)))))
 
 (defun render-jinja-chat-template (template turns &key tools (add-generation-prompt t)
-                                                       bos-token eos-token
-                                                       strip-bos strip-eos
-                                                       kwargs env)
+                                                    bos-token eos-token
+                                                    strip-bos strip-eos
+                                                    kwargs env
+                                                    (limits *chat-template-limits*))
   "Render TEMPLATE (Jinja source, a Hugging Face chat template) over TURNS as
 transformers does (file header). TOOLS: LLM-TOOLs; BOS-TOKEN / EOS-TOKEN:
 strings or NIL; KWARGS: more template variables (hash table or plist).
 STRIP-BOS / STRIP-EOS drop a leading BOS-TOKEN / trailing EOS-TOKEN, for a
 tokenizer that adds them itself. ENV: from MAKE-CHAT-TEMPLATE-ENVIRONMENT
-(default: a new one). A template error (syntax, render, raise_exception,
-limit) signals LLAMA-CPP-TEMPLATE-ERROR with the template-protocol condition
-as its cause and restarts USE-HEURISTIC-TEMPLATE (the caller's fallback,
-when it set one up) and USE-VALUE."
+(default: a new one). LIMITS (default *CHAT-TEMPLATE-LIMITS*): NIL for the
+environment's limits, or a plist replacing them key by key for this render.
+A template error (syntax, render, raise_exception, limit) signals
+LLAMA-CPP-TEMPLATE-ERROR with the template-protocol condition as its cause
+and restarts USE-HEURISTIC-TEMPLATE (the caller's fallback, when it set one
+up) and USE-VALUE."
   (let ((extra (%template-kwargs kwargs)))
     (when bos-token
       (unless (nth-value 1 (gethash "bos_token" extra))
@@ -216,10 +221,11 @@ when it set one up) and USE-VALUE."
         (setf (gethash "eos_token" extra) eos-token)))
     (%strip-special
      (with-template-errors
-       (template-backend-jinja:render-chat-template
-        template (chat-template-messages turns)
-        :tools (chat-template-tools tools)
-        :add-generation-prompt add-generation-prompt
-        :extra extra
-        :env (or env (make-chat-template-environment))))
+       (apply #'template-backend-jinja:render-chat-template
+              template (chat-template-messages turns)
+              :tools (chat-template-tools tools)
+              :add-generation-prompt add-generation-prompt
+              :extra extra
+              :env (or env (make-chat-template-environment))
+              (and limits (list :limits limits))))
      bos-token eos-token strip-bos strip-eos)))
