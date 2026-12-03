@@ -32,6 +32,14 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      # stories260K has no chat template: the :auto fallback and :gguf's
+      # condition run against a real engine (tests/jinja-template-test.lisp).
+      - name: Fetch a tiny GGUF
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/stories260K.gguf" \
+            https://huggingface.co/ggml-org/models/resolve/main/tinyllamas/stories260K.gguf
+          echo "LLAMA_CPP_TEST_MODEL=$RUNNER_TEMP/stories260K.gguf" >> "$GITHUB_ENV"
+
       - uses: egao1980/cl-repository/.github/actions/setup-lisp@main
         with:
           sbcl-version: ${{ env.SBCL_VERSION }}

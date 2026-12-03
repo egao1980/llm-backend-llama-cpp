@@ -59,8 +59,8 @@
     (ok (search "<|im_start|>user" s))
     (ok (search "add<|im_end|>" s))))
 
-(deftest apply-rejects-jinja
-  (ok (signals (llm-backend-llama-cpp:apply-chat-template
-                (user-turn "hi")
-                :template "{% for m in messages %}{{ m.content }}{% endfor %}")
+(deftest apply-needs-model-for-auto-and-gguf
+  (ok (signals (llm-backend-llama-cpp:apply-chat-template (user-turn "hi") :template :auto)
+               'llm-error))
+  (ok (signals (llm-backend-llama-cpp:apply-chat-template (user-turn "hi") :template :gguf)
                'llm-error)))

@@ -104,3 +104,53 @@ LLM-ERRORs included, pass through untouched."
 (defmacro with-llama-cpp-errors (&body body)
   "Run BODY under CALL-WITH-LLAMA-CPP-ERRORS."
   `(call-with-llama-cpp-errors (lambda () ,@body)))
+
+;;; Chat templates (jinja-template.lisp). A Jinja chat template that cannot be
+;;; rendered (syntax error, render error, the template's own raise_exception,
+;;; a sandbox limit) signals LLAMA-CPP-TEMPLATE-ERROR whose LLM-ERROR-CAUSE is
+;;; the TEMPLATE-PROTOCOL:TEMPLATE-ERROR. :chat-template :gguf on a model
+;;; without that template signals LLAMA-CPP-TEMPLATE-MISSING (no cause).
+;;; Restarts: USE-HEURISTIC-TEMPLATE (GENERATE / STREAM-GENERATE: render with
+;;; the :chatml / :llama3 / :plain guess instead, as before 0.3.0) and
+;;; USE-VALUE (the prompt string to use).
+
+(define-condition llama-cpp-template-error (llama-cpp-error) ()
+  (:documentation "A chat template could not be rendered. LLM-ERROR-CAUSE is
+the TEMPLATE-PROTOCOL:TEMPLATE-ERROR, or NIL for LLAMA-CPP-TEMPLATE-MISSING."))
+
+(define-condition llama-cpp-template-missing (llm-unsupported llama-cpp-template-error) ()
+  (:documentation ":chat-template :gguf, but the GGUF has no such chat template."))
+
+(defun use-heuristic-template (&optional condition)
+  "Invoke the USE-HEURISTIC-TEMPLATE restart (for CONDITION), if there is one;
+else return NIL."
+  (let ((restart (find-restart 'use-heuristic-template condition)))
+    (when restart
+      (invoke-restart restart))))
+
+(defun %signal-with-use-value (condition)
+  (restart-case (error condition)
+    (use-value (value)
+      :report "Use a supplied prompt string instead"
+      :interactive (lambda ()
+                     (format *query-io* "Prompt to use: ")
+                     (force-output *query-io*)
+                     (list (read-line *query-io*)))
+      value)))
+
+(defun call-with-template-errors (thunk)
+  "THUNK's values. A TEMPLATE-PROTOCOL:TEMPLATE-ERROR from THUNK unwinds and is
+resignalled as a LLAMA-CPP-TEMPLATE-ERROR with a USE-VALUE restart."
+  (let ((condition (handler-case (return-from call-with-template-errors
+                                   (funcall thunk))
+                     (template-protocol:template-error (cause)
+                       (make-condition 'llama-cpp-template-error
+                                       :cause cause
+                                       :message (let ((*print-pretty* nil))
+                                                  (format nil "chat template: ~a"
+                                                          cause)))))))
+    (%signal-with-use-value condition)))
+
+(defmacro with-template-errors (&body body)
+  "Run BODY under CALL-WITH-TEMPLATE-ERRORS."
+  `(call-with-template-errors (lambda () ,@body)))

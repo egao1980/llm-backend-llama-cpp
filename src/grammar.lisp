@@ -358,7 +358,8 @@
           (format o "~a ::= ~a~%" name (gethash name (%gbnf-cx-rules cx))))))))
 
 (defun llama-cpp-settings (&key temperature max-tokens stop top-p response-format
-                            output extra grammar grammar-root chat-template)
+                            output extra grammar grammar-root chat-template
+                            chat-template-kwargs)
   "LLM-SETTINGS with GBNF / chat-template stashed in EXTRA. Do not subclass
    LLM-SETTINGS — COPY-LLM-SETTINGS rebuilds a plain instance."
   (make-llm-settings
@@ -371,4 +372,6 @@
                               :message "llama-cpp-settings :extra must be a plist")))
                   (and grammar (list :grammar grammar))
                   (and grammar-root (list :grammar-root grammar-root))
-                  (and chat-template (list :chat-template chat-template)))))
+                  (and chat-template (list :chat-template chat-template))
+                  (and chat-template-kwargs
+                       (list :chat-template-kwargs chat-template-kwargs)))))

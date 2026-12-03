@@ -12,6 +12,12 @@
            #:llama-cpp-settings
            #:apply-chat-template
            #:infer-chat-template
+           #:render-jinja-chat-template
+           #:chat-template-messages
+           #:chat-template-tools
+           #:make-chat-template-environment
+           #:*chat-template-limits*
+           #:use-heuristic-template
            #:json-schema-to-gbnf
            #:*complete-fn*
            #:*embed-fn*
@@ -22,6 +28,8 @@
            #:llama-cpp-missing-backend
            #:llama-cpp-context-overflow
            #:llama-cpp-unsupported
+           #:llama-cpp-template-error
+           #:llama-cpp-template-missing
            #:call-with-llama-cpp-errors
            #:with-llama-cpp-errors))
 
