@@ -29,6 +29,14 @@ Structured output is `:output` (JSON Schema / `schema-protocol` designator) → 
 
 Part of [cl-stack](https://github.com/egao1980/cl-stack).
 
+## Agent loops (0.4.0)
+
+- **Extras by wire name.** `llm-settings-extra` keys are read as keywords (`:chat-template-kwargs`) or wire names (`"chat_template_kwargs"`, `"max_tokens"`, `"chat_template"`, `"grammar"`), so a `modelParams`-style plist works as written.
+- **Max tokens.** The settings' `max-tokens`, else extra `max_tokens`, else the context size (generation stops at end-of-generation or a full context). 0.3 cut every reply without `max-tokens` at 32 tokens.
+- **Tool grammar per tool.** With `:tools` the reply is one `{"name": <tool>, "arguments": <that tool's parameters schema>}` or `{"content": ...}`. A parameters schema the GBNF converter does not cover falls back to any object for that tool.
+- **Streaming with tools.** Nothing of the JSON reply streams as text: `on-part` gets the thinking parts as they come and the parsed tool call or text part at the end. Tool call ids are unique (`call_…`).
+- **Thinking.** When the rendered prompt ends inside an open `<think>` (Nemotron, Qwen3 with `enable_thinking`), the model may reason up to `</think>` before any grammar (tools, `:output`) applies; the reasoning is an `llm-thinking-part` (streamed as thinking parts), the rest the reply. `(:chat-template-kwargs (:enable-thinking nil))` turns it off where the template supports it.
+
 ## Chat templates
 
 `:chat-template` (backend slot, or `llama-cpp-settings :chat-template`) is one of:

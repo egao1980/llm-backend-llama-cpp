@@ -243,3 +243,128 @@
       (ok (eq :tool-use (llm-response-finish-reason r)))
       (ok (equal "sum" (llm-tool-call-part-name
                         (first (llm-response-tool-calls r))))))))
+
+;;; 0.4.0: what an agent loop needs (cl-stack-code's llama-cpp provider).
+
+(defun %capture-complete (reply &optional (box (list nil)))
+  "A *COMPLETE-FN* that answers REPLY and records its arguments in BOX's car."
+  (lambda (engine prompt &rest args &key on-token &allow-other-keys)
+    (declare (ignore engine))
+    (setf (car box) (list* :prompt prompt args))
+    (when on-token
+      (loop for i from 0 below (length reply)
+            until (funcall on-token (string (char reply i)))))
+    (values reply 5 (length reply))))
+
+(defparameter +think-template+
+  "{% for m in messages %}<|{{ m.role }}|>{{ m.content }}{% endfor %}<|assistant|><think>
+"
+  "A chat template whose generation prompt opens a reasoning block.")
+
+(deftest extra-wire-names
+  (let ((box (list nil)))
+    (%with-fake
+      (let ((llm-backend-llama-cpp:*complete-fn* (%capture-complete "ok" box))
+            (kwargs (make-hash-table :test 'equal)))
+        (setf (gethash "enable_thinking" kwargs) nil)
+        (generate (%backend) "hi"
+                  :settings (make-llm-settings
+                             :extra (list "max_tokens" 7
+                                          "chat_template" "{{ messages[0].content }}!{{ enable_thinking }}"
+                                          "chat_template_kwargs" kwargs)))
+        (ok (eql 7 (getf (car box) :max-tokens)) "max_tokens from extra")
+        (ok (equal "hi!False" (getf (car box) :prompt))
+            "chat_template and chat_template_kwargs by wire name")))))
+
+(deftest max-tokens-defaults-to-context
+  (let ((box (list nil)))
+    (%with-fake
+      (let ((llm-backend-llama-cpp:*complete-fn* (%capture-complete "ok" box)))
+        (generate (llm-backend-llama-cpp:make-llama-cpp-backend
+                   :model-path "/models/fake" :engine :fake :n-ctx 4096)
+                  "hi")
+        (ok (eql 4096 (getf (car box) :max-tokens)))
+        (generate (%backend) "hi" :settings '(:max-tokens 9))
+        (ok (eql 9 (getf (car box) :max-tokens)))))))
+
+(deftest tools-grammar-uses-each-tools-parameters
+  (let ((box (list nil)))
+    (%with-fake
+      (let ((llm-backend-llama-cpp:*complete-fn*
+              (%capture-complete "{\"name\":\"read\",\"arguments\":{\"path\":\"a\"}}" box)))
+        (generate (%backend) "go"
+                  :tools (list (make-llm-tool
+                                :name "read"
+                                :parameters (%js "type" "object"
+                                                 "properties" (%js "path" (%js "type" "string"))
+                                                 "required" #("path")))
+                               (make-llm-tool :name "bash")))
+        (let ((g (getf (car box) :grammar)))
+          (ok (search "\\\"path\\\"" g) "the read tool's parameter is in the grammar")
+          (ok (search "\\\"read\\\"" g))
+          (ok (search "\\\"bash\\\"" g))
+          (ok (search "content" g) "a text reply stays possible"))))))
+
+(deftest tool-call-ids-are-unique
+  (%with-fake
+    (let* ((tools (list (make-llm-tool :name "sum")))
+           (a (first (llm-response-tool-calls (generate (%backend) "add" :tools tools))))
+           (b (first (llm-response-tool-calls (generate (%backend) "add" :tools tools)))))
+      (ok (string/= (llm-tool-call-part-id a) (llm-tool-call-part-id b))))))
+
+(deftest thinking-before-a-tool-call
+  (let ((box (list nil))
+        (seen '()))
+    (%with-fake
+      (let* ((llm-backend-llama-cpp:*complete-fn*
+               (%capture-complete
+                "I should add.</think>
+{\"name\":\"sum\",\"arguments\":{}}" box))
+             (r (stream-generate (%backend) "add"
+                                 :tools (list (make-llm-tool :name "sum"))
+                                 :settings (llm-backend-llama-cpp:llama-cpp-settings
+                                            :chat-template +think-template+)
+                                 :on-part (lambda (p) (push p seen)))))
+        (ok (search "think-root ::= think root" (getf (car box) :grammar))
+            "the grammar starts after </think>")
+        (ok (equal "think-root" (getf (car box) :grammar-root)))
+        (ok (eq :tool-use (llm-response-finish-reason r)))
+        (ok (equal "sum" (llm-tool-call-part-name (first (llm-response-tool-calls r)))))
+        (ok (equal "I should add."
+                   (llm-thinking-part-text (find-if #'llm-thinking-part-p (llm-response-parts r)))))
+        (ok (notany #'llm-text-part-p seen) "no raw JSON streams as text")
+        (ok (equal "I should add."
+                   (apply #'concatenate 'string
+                          (mapcar #'llm-thinking-part-text
+                                  (remove-if-not #'llm-thinking-part-p (reverse seen))))))
+        (ok (find-if #'llm-tool-call-part-p seen))))))
+
+(deftest thinking-then-text-streams
+  (let ((seen '()))
+    (%with-fake
+      (let* ((llm-backend-llama-cpp:*complete-fn*
+               (%capture-complete "hmm </thin</think>
+Hello"))
+             (r (stream-generate (%backend) "hi"
+                                 :settings (llm-backend-llama-cpp:llama-cpp-settings
+                                            :chat-template +think-template+)
+                                 :on-part (lambda (p) (push p seen)))))
+        (ok (equal "Hello" (llm-response-text r)))
+        (ok (equal "hmm </thin"
+                   (apply #'concatenate 'string
+                          (mapcar #'llm-thinking-part-text
+                                  (remove-if-not #'llm-thinking-part-p (reverse seen))))))
+        (ok (equal "Hello"
+                   (apply #'concatenate 'string
+                          (mapcar #'llm-text-part-text
+                                  (remove-if-not #'llm-text-part-p (reverse seen))))))))))
+
+(deftest tools-without-thinking-stream-no-json
+  (let ((seen '()))
+    (%with-fake
+      (let ((r (stream-generate (%backend) "add"
+                                :tools (list (make-llm-tool :name "sum"))
+                                :on-part (lambda (p) (push p seen)))))
+        (ok (eq :tool-use (llm-response-finish-reason r)))
+        (ok (= 1 (length seen)))
+        (ok (llm-tool-call-part-p (first seen)))))))
