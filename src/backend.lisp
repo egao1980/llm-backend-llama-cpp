@@ -18,6 +18,9 @@
    (engine :initarg :engine :accessor llama-cpp-engine :initform nil)
    (chat-template :initarg :chat-template :accessor llama-cpp-chat-template
                   :initform :auto)
+   (lock :initform (bt:make-recursive-lock "llama-cpp-backend") :reader %backend-lock
+         :documentation "One call at a time on the engine (a llama_context is
+not thread safe): loading, generating, embedding and closing hold it.")
    (template-env :initform nil :accessor %template-env
                  :documentation "MAKE-CHAT-TEMPLATE-ENVIRONMENT, made on first use;
 it caches the compiled chat template.")))
@@ -33,21 +36,26 @@ it caches the compiled chat template.")))
 (defun use-llama-cpp-backend (&rest args &key &allow-other-keys)
   (setf *llm-backend* (apply #'make-llama-cpp-backend args)))
 
+(defmacro %with-engine-lock ((backend) &body body)
+  `(bt:with-recursive-lock-held ((%backend-lock ,backend)) ,@body))
+
 (defun close-llama-cpp-backend (backend)
-  (when (and (llama-cpp-engine backend)
+  (%with-engine-lock (backend)
+   (when (and (llama-cpp-engine backend)
              (llama-cpp:llama-engine-p (llama-cpp-engine backend)))
     (llama-cpp:free-engine (llama-cpp-engine backend))
-    (setf (llama-cpp-engine backend) nil))
+    (setf (llama-cpp-engine backend) nil)))
   backend)
 
 (defun ensure-llama-cpp-engine (backend)
   "BACKEND's engine, loaded on first use. A failed load signals a
 LLAMA-CPP-MISSING-BACKEND (conditions.lisp)."
-  (or (llama-cpp-engine backend)
+  (%with-engine-lock (backend)
+   (or (llama-cpp-engine backend)
       (with-llama-cpp-errors
         (setf (llama-cpp-engine backend)
               (llama-cpp:load-engine :model-path (llama-cpp-model-path backend)
-                                     :n-ctx (llama-cpp-n-ctx backend))))))
+                                     :n-ctx (llama-cpp-n-ctx backend)))))))
 
 (defmethod backend-model ((backend llama-cpp-backend))
   (or (llama-cpp-model-path backend)
@@ -401,6 +409,7 @@ rendered prompt when the caller has it."
 (defmethod generate ((backend llama-cpp-backend) turns &key model settings tools
                                                          tool-choice output)
   (declare (ignore output))
+  (%with-engine-lock (backend)
   (with-llama-cpp-errors
     (let* ((settings (coerce-settings settings))
            (tools (%effective-tools tools tool-choice)))
@@ -409,7 +418,7 @@ rendered prompt when the caller has it."
                             :tools tools :tool-choice tool-choice)
         (multiple-value-bind (finish parts)
             (%parse-complete-text text tools thinking-open)
-          (%make-complete-response backend model text pt ct parts finish))))))
+          (%make-complete-response backend model text pt ct parts finish)))))))
 
 ;;; Streaming. Pieces go through a splitter: inside an open <think> block
 ;;; they come out as LLM-THINKING-PARTs (holding back a tail that may be
@@ -465,6 +474,7 @@ FINISH flushes what is held back."
   (declare (ignore output))
   ;; A llama-error after some tokens (a grammar dead end mid-stream) comes back
   ;; from COMPLETE inside this extent, so it is translated like any other.
+  (%with-engine-lock (backend)
   (with-llama-cpp-errors
     (let* ((settings (coerce-settings settings))
            (tools (%effective-tools tools tool-choice))
@@ -483,7 +493,7 @@ FINISH flushes what is held back."
               (dolist (p parts)
                 (unless (llm-thinking-part-p p)
                   (funcall on-part p))))
-            (%make-complete-response backend model text pt ct parts finish-reason)))))))
+            (%make-complete-response backend model text pt ct parts finish-reason))))))))
 
 (defmethod list-models ((backend llama-cpp-backend) &key)
   (list (make-llm-model-info
@@ -506,6 +516,7 @@ FINISH flushes what is held back."
     (error 'llm-unsupported
            :message (format nil "llama.cpp embeddings are float-only, got ~s"
                             encoding-format)))
+  (%with-engine-lock (backend)
   (with-llama-cpp-errors
     (let* ((texts (coerce-embed-inputs inputs))
            (engine (ensure-llama-cpp-engine backend)))
@@ -518,4 +529,4 @@ FINISH flushes what is held back."
                                     :vector (%slice-embedding v dimensions)
                                     :index i))
          :model (or model (backend-model backend))
-         :usage (make-llm-usage :input-tokens tokens :total-tokens tokens))))))
+         :usage (make-llm-usage :input-tokens tokens :total-tokens tokens)))))))

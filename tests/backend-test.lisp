@@ -368,3 +368,21 @@ Hello"))
         (ok (eq :tool-use (llm-response-finish-reason r)))
         (ok (= 1 (length seen)))
         (ok (llm-tool-call-part-p (first seen)))))))
+
+(deftest calls-are-serialized
+  (let* ((b (%backend))
+         (inside 0) (overlap nil)
+         (fake (lambda (engine prompt &rest args)
+                 (declare (ignore engine prompt args))
+                 (when (> (incf inside) 1) (setf overlap t))
+                 (sleep 0.05)
+                 (decf inside)
+                 (values "ok" 1 1)))
+         ;; special bindings are per thread: bind in each one
+         (threads (loop repeat 4
+                        collect (bt:make-thread
+                                 (lambda ()
+                                   (let ((llm-backend-llama-cpp:*complete-fn* fake))
+                                     (generate b "hi")))))))
+    (mapc #'bt:join-thread threads)
+    (ok (not overlap) "no two completions at once on one backend")))
