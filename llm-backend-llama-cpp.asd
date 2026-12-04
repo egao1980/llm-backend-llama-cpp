@@ -1,5 +1,5 @@
 (defsystem "llm-backend-llama-cpp"
-  :version "0.3.1"
+  :version "0.4.0"
   :description "llm-protocol backend over llama-cpp (ggml-org/llama.cpp)"
   :author "egao1980"
   :license "MIT"
@@ -8,7 +8,9 @@
                (:version "template-backend-jinja" "0.2.0")
                (:version "template-protocol" "0.2.4")
                "json-protocol"
-               "json-backend-jzon")
+               "json-backend-jzon"
+               ;; 0.4.0: one call at a time on the engine
+               "bordeaux-threads")
   :properties
   (:cl-repo
    (:ci (:with ("capability-protocol"))))

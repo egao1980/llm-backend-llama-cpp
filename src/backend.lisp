@@ -18,6 +18,9 @@
    (engine :initarg :engine :accessor llama-cpp-engine :initform nil)
    (chat-template :initarg :chat-template :accessor llama-cpp-chat-template
                   :initform :auto)
+   (lock :initform (bt:make-recursive-lock "llama-cpp-backend") :reader %backend-lock
+         :documentation "One call at a time on the engine (a llama_context is
+not thread safe): loading, generating, embedding and closing hold it.")
    (template-env :initform nil :accessor %template-env
                  :documentation "MAKE-CHAT-TEMPLATE-ENVIRONMENT, made on first use;
 it caches the compiled chat template.")))
@@ -33,21 +36,26 @@ it caches the compiled chat template.")))
 (defun use-llama-cpp-backend (&rest args &key &allow-other-keys)
   (setf *llm-backend* (apply #'make-llama-cpp-backend args)))
 
+(defmacro %with-engine-lock ((backend) &body body)
+  `(bt:with-recursive-lock-held ((%backend-lock ,backend)) ,@body))
+
 (defun close-llama-cpp-backend (backend)
-  (when (and (llama-cpp-engine backend)
+  (%with-engine-lock (backend)
+   (when (and (llama-cpp-engine backend)
              (llama-cpp:llama-engine-p (llama-cpp-engine backend)))
     (llama-cpp:free-engine (llama-cpp-engine backend))
-    (setf (llama-cpp-engine backend) nil))
+    (setf (llama-cpp-engine backend) nil)))
   backend)
 
 (defun ensure-llama-cpp-engine (backend)
   "BACKEND's engine, loaded on first use. A failed load signals a
 LLAMA-CPP-MISSING-BACKEND (conditions.lisp)."
-  (or (llama-cpp-engine backend)
+  (%with-engine-lock (backend)
+   (or (llama-cpp-engine backend)
       (with-llama-cpp-errors
         (setf (llama-cpp-engine backend)
               (llama-cpp:load-engine :model-path (llama-cpp-model-path backend)
-                                     :n-ctx (llama-cpp-n-ctx backend))))))
+                                     :n-ctx (llama-cpp-n-ctx backend)))))))
 
 (defmethod backend-model ((backend llama-cpp-backend))
   (or (llama-cpp-model-path backend)
@@ -74,15 +82,30 @@ LLAMA-CPP-MISSING-BACKEND (conditions.lisp)."
                                (feature (eql :structured-output)))
   t)
 
+(defun %wire-name (key)
+  "KEY's wire name: :chat-template-kwargs → \"chat_template_kwargs\"."
+  (substitute #\_ #\- (string-downcase (string key))))
+
 (defun %extra-get (extra key)
-  (cond
-    ((null extra) nil)
-    ((hash-table-p extra)
-     (or (gethash key extra)
-         (gethash (string-downcase (string key)) extra)
-         (and (keywordp key) (gethash (symbol-name key) extra))))
-    ((consp extra) (getf extra key))
-    (t nil)))
+  "KEY (a keyword) in EXTRA: a plist or hash table keyed by the keyword, or by
+its wire name (\"chat_template_kwargs\", as cl-stack-code's modelParams and the
+OpenAI-style backends write extras)."
+  (let ((wire (%wire-name key)))
+    (cond
+      ((null extra) nil)
+      ((hash-table-p extra)
+       (or (gethash key extra)
+           (gethash wire extra)
+           (gethash (string-downcase (string key)) extra)
+           (and (keywordp key) (gethash (symbol-name key) extra))))
+      ((consp extra)
+       (loop for (k v) on extra by #'cddr
+             when (or (eq k key)
+                      (and (stringp k)
+                           (or (string= k wire)
+                               (string-equal k (string key)))))
+               return v))
+      (t nil))))
 
 (defun %js (&rest kvs)
   (let ((h (make-hash-table :test 'equal)))
@@ -110,22 +133,84 @@ LLAMA-CPP-MISSING-BACKEND (conditions.lisp)."
   (and tools (not (eq tool-choice :none))
        (mapcar #'%as-llm-tool (llm-protocol::%as-list tools))))
 
+(defun %generic-object ()
+  (%js "type" "object"))
+
+(defun %tool-arguments-schema (tool)
+  "TOOL's parameters schema when it compiles to GBNF on its own, else any
+object (a schema the converter does not cover, a $ref outside it)."
+  (let ((params (llm-tool-parameters tool)))
+    (if (and (hash-table-p params)
+             (ignore-errors (json-schema-to-gbnf params)))
+        params
+        (%generic-object))))
+
 (defun %tools-output-schema (tools tool-choice)
-  (let* ((names (mapcar #'llm-tool-name tools))
-         (tool-obj (%js "type" "object"
-                        "properties"
-                        (%js "name" (%js "type" "string"
-                                         "enum" (coerce names 'vector))
-                             "arguments" (%js "type" "object"))
-                        "required" #("name" "arguments")
-                        "additionalProperties" :false))
+  "One {name, arguments} object per tool, ARGUMENTS constrained by the tool's
+own parameters schema, or (unless TOOL-CHOICE is :REQUIRED) {content}."
+  (let* ((tool-objs (mapcar (lambda (tool)
+                              (%js "type" "object"
+                                   "properties"
+                                   (%js "name" (%js "const" (llm-tool-name tool))
+                                        "arguments" (%tool-arguments-schema tool))
+                                   "required" #("name" "arguments")
+                                   "additionalProperties" :false))
+                            tools))
          (text-obj (%js "type" "object"
                         "properties" (%js "content" (%js "type" "string"))
                         "required" #("content")
-                        "additionalProperties" :false)))
-    (if (eq tool-choice :required)
-        tool-obj
-        (%js "anyOf" (vector tool-obj text-obj)))))
+                        "additionalProperties" :false))
+         (alts (if (eq tool-choice :required)
+                   tool-objs
+                   (append tool-objs (list text-obj)))))
+    (if (rest alts)
+        (%js "anyOf" (coerce alts 'vector))
+        (first alts))))
+
+;;; Thinking. A chat template that opens a reasoning block in its generation
+;;; prompt (Qwen3, Nemotron with enable_thinking: "...assistant\n<think>\n")
+;;; leaves the model inside it. The reply is then "reasoning</think>answer":
+;;; the reasoning becomes an LLM-THINKING-PART, and a grammar (tools,
+;;; :output) applies only after "</think>".
+
+(defparameter +think-open+ "<think>")
+(defparameter +think-close+ "</think>")
+
+(defun %open-think-p (prompt)
+  "True when PROMPT ends inside an unclosed <think> block."
+  (let* ((trimmed (string-right-trim '(#\Space #\Tab #\Newline #\Return) prompt))
+         (open (search +think-open+ trimmed :from-end t)))
+    (and open
+         (= (length trimmed) (+ open (length +think-open+)))
+         t)))
+
+(defparameter +gbnf-think-prefix+
+  "think ::= think-c* \"</think>\" space
+think-c ::= [^<] | \"<\" think-1
+think-1 ::= [^/] | \"/\" think-2
+think-2 ::= [^t] | \"t\" think-3
+think-3 ::= [^h] | \"h\" think-4
+think-4 ::= [^i] | \"i\" think-5
+think-5 ::= [^n] | \"n\" think-6
+think-6 ::= [^k] | \"k\" [^>]
+"
+  "GBNF for reasoning text up to and including \"</think>\".")
+
+(defun %with-think-prefix (gbnf root)
+  "→ (values gbnf' root'): GBNF's ROOT behind a reasoning block."
+  (let ((new-root "think-root"))
+    (values (format nil "~a ::= think ~a~%~a~a" new-root root +gbnf-think-prefix+ gbnf)
+            new-root)))
+
+(defun %split-thinking (text)
+  "→ (values thinking rest): TEXT split at the first </think> (thinking NIL
+when there is none)."
+  (let ((end (search +think-close+ text)))
+    (if end
+        (values (string-trim '(#\Space #\Tab #\Newline #\Return) (subseq text 0 end))
+                (string-left-trim '(#\Space #\Tab #\Newline #\Return)
+                                  (subseq text (+ end (length +think-close+)))))
+        (values nil text))))
 
 (defun %grammar-from-settings (settings &optional tools tool-choice)
   "→ (values gbnf root). EXTRA :grammar wins over :output schema, then tools."
@@ -243,7 +328,23 @@ USE-HEURISTIC-TEMPLATE restart."
        (apply-chat-template turns :template :none :tools tools))
       (t (apply-chat-template turns :template spec :tools tools)))))
 
-(defun %parse-complete-text (text tools)
+(defvar *tool-call-counter* 0)
+
+(defun %tool-call-id ()
+  (format nil "call_~36r~36r" (get-universal-time)
+          (setf *tool-call-counter* (mod (1+ *tool-call-counter*) 1679616))))
+
+(defun %parse-complete-text (text tools &optional thinking-open)
+  "→ (values finish parts). THINKING-OPEN: the prompt left the model inside
+<think>, so the text up to </think> is reasoning."
+  (multiple-value-bind (thinking text)
+      (if thinking-open (%split-thinking (or text "")) (values nil text))
+    (let ((think-parts (and thinking (plusp (length thinking))
+                            (list (make-llm-thinking-part :text thinking)))))
+      (multiple-value-bind (finish parts) (%parse-reply-text text tools)
+        (values finish (append think-parts parts))))))
+
+(defun %parse-reply-text (text tools)
   (if (null tools)
       (values :stop (list (make-llm-text-part :text (or text ""))))
       (let ((obj (ignore-errors
@@ -256,7 +357,7 @@ USE-HEURISTIC-TEMPLATE restart."
                   (and name (not (eq name :null)) (plusp (length (%str name))))))
            (values :tool-use
                    (list (make-llm-tool-call-part
-                          :id "call_0"
+                          :id (%tool-call-id)
                           :name (%str (gethash "name" obj))
                           :arguments (let ((a (gethash "arguments" obj)))
                                        (cond
@@ -268,16 +369,34 @@ USE-HEURISTIC-TEMPLATE restart."
                    (list (make-llm-text-part :text (%str (gethash "content" obj))))))
           (t (values :stop (list (make-llm-text-part :text (or text "")))))))))
 
-(defun %invoke-complete (backend turns settings &key on-token tools tool-choice)
-  (multiple-value-bind (grammar grammar-root)
-      (%grammar-from-settings settings tools tool-choice)
-    (apply *complete-fn* (ensure-llama-cpp-engine backend)
-           (%prompt backend turns tools settings)
-           :max-tokens (or (and settings (llm-settings-max-tokens settings)) 32)
-           :temperature (or (and settings (llm-settings-temperature settings)) 0.0)
-           (append (and on-token (list :on-token on-token))
-                   (and grammar
-                        (list :grammar grammar :grammar-root grammar-root))))))
+(defun %max-tokens (backend settings)
+  "The settings' max tokens (the slot, or extra max_tokens), else the context
+size: COMPLETE stops at end-of-generation or a full context."
+  (or (and settings (llm-settings-max-tokens settings))
+      (let ((m (%extra-get (and settings (llm-settings-extra settings)) :max-tokens)))
+        (and (integerp m) (plusp m) m))
+      (llama-cpp-n-ctx backend)
+      2048))
+
+(defun %invoke-complete (backend turns settings &key on-token tools tool-choice prompt)
+  "→ (values text prompt-tokens completion-tokens thinking-open). PROMPT: the
+rendered prompt when the caller has it."
+  (let* ((prompt (or prompt (%prompt backend turns tools settings)))
+         (thinking-open (%open-think-p prompt)))
+    (multiple-value-bind (grammar grammar-root)
+        (%grammar-from-settings settings tools tool-choice)
+      (when (and grammar thinking-open)
+        (multiple-value-setq (grammar grammar-root)
+          (%with-think-prefix grammar grammar-root)))
+      (multiple-value-bind (text pt ct)
+          (apply *complete-fn* (ensure-llama-cpp-engine backend)
+                 prompt
+                 :max-tokens (%max-tokens backend settings)
+                 :temperature (or (and settings (llm-settings-temperature settings)) 0.0)
+                 (append (and on-token (list :on-token on-token))
+                         (and grammar
+                              (list :grammar grammar :grammar-root grammar-root))))
+        (values text pt ct thinking-open)))))
 
 (defun %make-complete-response (backend model text pt ct parts &optional finish)
   (make-llm-response
@@ -290,44 +409,91 @@ USE-HEURISTIC-TEMPLATE restart."
 (defmethod generate ((backend llama-cpp-backend) turns &key model settings tools
                                                          tool-choice output)
   (declare (ignore output))
+  (%with-engine-lock (backend)
   (with-llama-cpp-errors
     (let* ((settings (coerce-settings settings))
            (tools (%effective-tools tools tool-choice)))
-      (multiple-value-bind (text pt ct)
+      (multiple-value-bind (text pt ct thinking-open)
           (%invoke-complete backend turns settings
                             :tools tools :tool-choice tool-choice)
         (multiple-value-bind (finish parts)
-            (%parse-complete-text text tools)
-          (%make-complete-response backend model text pt ct parts finish))))))
+            (%parse-complete-text text tools thinking-open)
+          (%make-complete-response backend model text pt ct parts finish)))))))
+
+;;; Streaming. Pieces go through a splitter: inside an open <think> block
+;;; they come out as LLM-THINKING-PARTs (holding back a tail that may be
+;;; the start of "</think>"), after it as LLM-TEXT-PARTs, except with tools:
+;;; the reply after </think> is the {name, arguments} / {content} JSON, so
+;;; nothing of it streams, and the parsed parts come out at the end.
+
+(defun %make-stream-splitter (on-part thinking-open stream-text)
+  "→ (values on-token finish). ON-TOKEN takes each piece (→ NIL, keep going);
+FINISH flushes what is held back."
+  (let ((in-think thinking-open)
+        (held "")
+        (lstrip nil))                   ; whitespace after </think> is dropped
+    (labels ((emit (part) (when on-part (funcall on-part part)))
+             (emit-text (s)
+               (when lstrip
+                 (setf s (string-left-trim '(#\Space #\Tab #\Newline #\Return) s))
+                 (when (plusp (length s)) (setf lstrip nil)))
+               (when (and stream-text (plusp (length s)))
+                 (emit (make-llm-text-part :text s))))
+             (feed (piece)
+               (if (not in-think)
+                   (emit-text piece)
+                   (let* ((buf (concatenate 'string held piece))
+                          (end (search +think-close+ buf)))
+                     (if end
+                         (progn
+                           (when (plusp end)
+                             (emit (make-llm-thinking-part :text (subseq buf 0 end))))
+                           (setf in-think nil held "" lstrip t)
+                           (emit-text (subseq buf (+ end (length +think-close+)))))
+                         ;; Keep the longest tail that is a prefix of </think>.
+                         (let ((keep (loop for k from (min (1- (length +think-close+))
+                                                           (length buf))
+                                             downto 0
+                                           when (string= buf +think-close+
+                                                         :start1 (- (length buf) k)
+                                                         :end2 k)
+                                             return k)))
+                           (when (< keep (length buf))
+                             (emit (make-llm-thinking-part
+                                    :text (subseq buf 0 (- (length buf) keep)))))
+                           (setf held (subseq buf (- (length buf) keep)))))))
+               nil)
+             (finish ()
+               (when (plusp (length held))
+                 (emit (make-llm-thinking-part :text held))
+                 (setf held ""))))
+      (values #'feed #'finish))))
 
 (defmethod stream-generate ((backend llama-cpp-backend) turns &key model settings
                                                                 tools tool-choice on-part output)
   (declare (ignore output))
   ;; A llama-error after some tokens (a grammar dead end mid-stream) comes back
   ;; from COMPLETE inside this extent, so it is translated like any other.
+  (%with-engine-lock (backend)
   (with-llama-cpp-errors
     (let* ((settings (coerce-settings settings))
            (tools (%effective-tools tools tool-choice))
-           (parts '()))
-      (multiple-value-bind (text pt ct)
-          (%invoke-complete backend turns settings
-                            :tools tools :tool-choice tool-choice
-                            :on-token (lambda (piece)
-                                        (let ((part (make-llm-text-part
-                                                     :text (or piece ""))))
-                                          (push part parts)
-                                          (when on-part
-                                            (funcall on-part part))
-                                          nil)))
-        (if tools
-            (multiple-value-bind (finish parsed)
-                (%parse-complete-text text tools)
-              (when (eq finish :tool-use)
-                (dolist (p parsed)
-                  (when on-part (funcall on-part p))))
-              (%make-complete-response backend model text pt ct parsed finish))
-            (%make-complete-response backend model text pt ct
-                                     (and parts (nreverse parts))))))))
+           (prompt (%prompt backend turns tools settings))
+           (thinking-open (%open-think-p prompt)))
+      (multiple-value-bind (feed finish)
+          (%make-stream-splitter on-part thinking-open (null tools))
+        (multiple-value-bind (text pt ct)
+            (%invoke-complete backend turns settings
+                              :tools tools :tool-choice tool-choice
+                              :prompt prompt :on-token feed)
+          (funcall finish)
+          (multiple-value-bind (finish-reason parts)
+              (%parse-complete-text text tools thinking-open)
+            (when (and tools on-part)
+              (dolist (p parts)
+                (unless (llm-thinking-part-p p)
+                  (funcall on-part p))))
+            (%make-complete-response backend model text pt ct parts finish-reason))))))))
 
 (defmethod list-models ((backend llama-cpp-backend) &key)
   (list (make-llm-model-info
@@ -350,6 +516,7 @@ USE-HEURISTIC-TEMPLATE restart."
     (error 'llm-unsupported
            :message (format nil "llama.cpp embeddings are float-only, got ~s"
                             encoding-format)))
+  (%with-engine-lock (backend)
   (with-llama-cpp-errors
     (let* ((texts (coerce-embed-inputs inputs))
            (engine (ensure-llama-cpp-engine backend)))
@@ -362,4 +529,4 @@ USE-HEURISTIC-TEMPLATE restart."
                                     :vector (%slice-embedding v dimensions)
                                     :index i))
          :model (or model (backend-model backend))
-         :usage (make-llm-usage :input-tokens tokens :total-tokens tokens))))))
+         :usage (make-llm-usage :input-tokens tokens :total-tokens tokens)))))))
