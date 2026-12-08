@@ -65,3 +65,22 @@
     (ok (equal "root" (getf (llm-settings-extra s) :grammar-root)))
     (ok (eq :chatml (getf (llm-settings-extra s) :chat-template)))
     (ok (eql 1 (getf (llm-settings-extra s) :foo)))))
+
+;;; #8: const / enum literals are JSON text (json-protocol), GBNF-quoted.
+
+(deftest-parametrize gbnf-const-is-json
+    ((value literal)
+     (1.5d0 "\"1.5\"")
+     (2 "\"2\"")
+     (nil "\"false\"")
+     (t "\"true\"")
+     (:null "\"null\"")
+     ("é" "\"\\\"é\\\"\"")
+     ("a\"b" "\"\\\"a\\\\\\\"b\\\"\""))
+  (let ((g (llm-backend-llama-cpp:json-schema-to-gbnf (%js "const" value))))
+    (ok (search (format nil "root ::= ~a" literal) g) g)))
+
+(deftest gbnf-enum-reals-are-json
+  (let ((g (llm-backend-llama-cpp:json-schema-to-gbnf (%js "enum" #(0.25d0 1)))))
+    (ok (search "\"0.25\" | \"1\"" g) g)
+    (ng (search "d0" g))))

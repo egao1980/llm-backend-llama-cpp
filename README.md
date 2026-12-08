@@ -37,6 +37,8 @@ Part of [cl-stack](https://github.com/egao1980/cl-stack).
 - **Streaming with tools.** Nothing of the JSON reply streams as text: `on-part` gets the thinking parts as they come and the parsed text part and tool calls at the end. Tool call ids are unique (`call_…`).
 - **One call at a time.** A backend holds a lock around loading, `generate`, `stream-generate`, `embed` and `close-llama-cpp-backend` (a `llama_context` is not thread safe), so threads may share one backend (new dependency: bordeaux-threads).
 - **Thinking.** When the rendered prompt ends inside an open `<think>` (Nemotron, Qwen3 with `enable_thinking`), the model may reason up to `</think>` before any grammar (tools, `:output`) applies; the reasoning is an `llm-thinking-part` (streamed as thinking parts), the rest the reply. `(:chat-template-kwargs (:enable-thinking nil))` turns it off where the template supports it.
+- **Context window.** `llm:context-window` returns the `:n-ctx` the engine loads with (default 2048) (0.4.2, #20).
+- **Grammar literals are JSON.** `const` / `enum` values in a schema are written by json-protocol, so reals are `1.5` and `false` is `false` (0.4.2, #8).
 
 ## Chat templates
 

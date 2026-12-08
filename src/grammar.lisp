@@ -69,29 +69,23 @@
   (format nil "\"~a\"" (%gbnf-escape s)))
 
 (defun %json-encode (value)
-  (cond
-    ((eq value :null) "null")
-    ((eq value :false) "false")
-    ((eq value :true) "true")
-    ((eq value t) "true")
-    ((null value) "null")
-    ((stringp value)
-     (with-output-to-string (o)
-       (write-char #\" o)
-       (loop for c across value
-             do (case c
-                  (#\" (write-string "\\\"" o))
-                  (#\\ (write-string "\\\\" o))
-                  (#\Newline (write-string "\\n" o))
-                  (#\Return (write-string "\\r" o))
-                  (#\Tab (write-string "\\t" o))
-                  (t (write-char c o))))
-       (write-char #\" o)))
-    ((integerp value) (princ-to-string value))
-    ((realp value) (princ-to-string (float value 1d0)))
-    ((symbolp value) (%json-encode (string-downcase (symbol-name value))))
-    (t (error 'llm-error
-              :message (format nil "cannot JSON-encode ~s for GBNF" value)))))
+  "VALUE (json-protocol's Lisp mapping: :NULL, NIL = false, T = true) as JSON
+text, for a GBNF literal. :FALSE / :TRUE and other symbols are accepted too
+(symbols as their downcased name). Non-ASCII stays raw: the literal must match
+what the model writes."
+  (handler-case
+      (stack-json:encode (case value
+                           (:false nil)
+                           (:true t)
+                           ((nil t :null) value)
+                           (t (if (symbolp value)
+                                  (string-downcase (symbol-name value))
+                                  value)))
+                         :ensure-ascii nil)
+    (error (e)
+      (error 'llm-error
+             :message (format nil "cannot JSON-encode ~s for GBNF: ~a" value e)
+             :cause e))))
 
 (defun %sorted-keys (ht)
   (let ((keys '()))
