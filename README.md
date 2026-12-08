@@ -2,7 +2,7 @@
 
 [`llm-protocol`](https://github.com/egao1980/llm-protocol) backend over native [`llama-cpp`](https://github.com/egao1980/llama-cpp) 0.2.4 (`ggml-org/llama.cpp`). Not HTTP.
 
-`generate` / `stream-generate` → `llama_stack_complete` / `_ex` / `_stream`. Turns go through a chat template, chosen by extra / slot `:chat-template` (see [Chat templates](#chat-templates)). With `:tools`, GBNF constrains the reply to `{name,arguments}` / `{content}` (the llama.cpp ABI has no tool API). Extra `:grammar` still wins over `:output` and over tools. `stream-generate` calls `on-part` with each detok `llm-text-part` (and the parsed tool call at the end). `respond` falls back to `generate`. `embed` → `llama_stack_embed` (GGUF families llama.cpp actually loads — `bert`, `qwen3`, …).
+`generate` / `stream-generate` → `llama_stack_complete` / `_ex` / `_stream`. Turns go through a chat template, chosen by extra / slot `:chat-template` (see [Chat templates](#chat-templates)). With `:tools`, GBNF constrains the reply to `{content, tool_calls}` / `{tool_calls}` / `{content}` (the llama.cpp ABI has no tool API). Extra `:grammar` still wins over `:output` and over tools. `stream-generate` calls `on-part` with each detok `llm-text-part` (and the parsed tool call at the end). `respond` falls back to `generate`. `embed` → `llama_stack_embed` (GGUF families llama.cpp actually loads — `bert`, `qwen3`, …).
 
 Structured output is `:output` (JSON Schema / `schema-protocol` designator) → GBNF. Raw GBNF is backend-local via `extra` or `llama-cpp-settings` — not an `llm-protocol` field.
 
@@ -33,8 +33,8 @@ Part of [cl-stack](https://github.com/egao1980/cl-stack).
 
 - **Extras by wire name.** `llm-settings-extra` keys are read as keywords (`:chat-template-kwargs`) or wire names (`"chat_template_kwargs"`, `"max_tokens"`, `"chat_template"`, `"grammar"`), so a `modelParams`-style plist works as written.
 - **Max tokens.** The settings' `max-tokens`, else extra `max_tokens`, else the context size (generation stops at end-of-generation or a full context). 0.3 cut every reply without `max-tokens` at 32 tokens.
-- **Tool grammar per tool.** With `:tools` the reply is one `{"name": <tool>, "arguments": <that tool's parameters schema>}` or `{"content": ...}`. A parameters schema the GBNF converter does not cover falls back to any object for that tool.
-- **Streaming with tools.** Nothing of the JSON reply streams as text: `on-part` gets the thinking parts as they come and the parsed tool call or text part at the end. Tool call ids are unique (`call_…`).
+- **Tool grammar per tool.** With `:tools` the reply is `{"content": ..., "tool_calls": [...]}` (text, then one or more calls), `{"tool_calls": [...]}`, or `{"content": ...}` (not with `:tool-choice :required`). Each call is `{"name": <tool>, "arguments": <that tool's parameters schema>}`. Text and calls in one reply let a small model that starts with its plan still call (0.4.1, #18). A parameters schema the GBNF converter does not cover falls back to any object for that tool. The older single `{name, arguments}` reply still parses.
+- **Streaming with tools.** Nothing of the JSON reply streams as text: `on-part` gets the thinking parts as they come and the parsed text part and tool calls at the end. Tool call ids are unique (`call_…`).
 - **One call at a time.** A backend holds a lock around loading, `generate`, `stream-generate`, `embed` and `close-llama-cpp-backend` (a `llama_context` is not thread safe), so threads may share one backend (new dependency: bordeaux-threads).
 - **Thinking.** When the rendered prompt ends inside an open `<think>` (Nemotron, Qwen3 with `enable_thinking`), the model may reason up to `</think>` before any grammar (tools, `:output`) applies; the reasoning is an `llm-thinking-part` (streamed as thinking parts), the rest the reply. `(:chat-template-kwargs (:enable-thinking nil))` turns it off where the template supports it.
 

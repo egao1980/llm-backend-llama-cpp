@@ -146,9 +146,12 @@ object (a schema the converter does not cover, a $ref outside it)."
         (%generic-object))))
 
 (defun %tools-output-schema (tools tool-choice)
-  "One {name, arguments} object per tool, ARGUMENTS constrained by the tool's
-own parameters schema, or (unless TOOL-CHOICE is :REQUIRED) {content}."
-  (let* ((tool-objs (mapcar (lambda (tool)
+  "The reply with tools (#18): {content, tool_calls} (text, then calls),
+{tool_calls} alone, or (unless TOOL-CHOICE is :REQUIRED) {content} alone.
+Each call is {name, arguments}, ARGUMENTS constrained by that tool's own
+parameters schema. Text and calls in one reply let a model that starts with
+its plan still call."
+  (let* ((call-objs (mapcar (lambda (tool)
                               (%js "type" "object"
                                    "properties"
                                    (%js "name" (%js "const" (llm-tool-name tool))
@@ -156,16 +159,23 @@ own parameters schema, or (unless TOOL-CHOICE is :REQUIRED) {content}."
                                    "required" #("name" "arguments")
                                    "additionalProperties" :false))
                             tools))
-         (text-obj (%js "type" "object"
-                        "properties" (%js "content" (%js "type" "string"))
-                        "required" #("content")
-                        "additionalProperties" :false))
-         (alts (if (eq tool-choice :required)
-                   tool-objs
-                   (append tool-objs (list text-obj)))))
-    (if (rest alts)
-        (%js "anyOf" (coerce alts 'vector))
-        (first alts))))
+         (calls (%js "type" "array"
+                     "items" (if (rest call-objs)
+                                 (%js "anyOf" (coerce call-objs 'vector))
+                                 (first call-objs))
+                     "minItems" 1))
+         (text (%js "type" "string")))
+    (flet ((reply (&rest required)
+             (%js "type" "object"
+                  "properties" (%js "content" text "tool_calls" calls)
+                  ;; the GBNF keeps this order: content, then tool_calls
+                  "required" (coerce required 'vector)
+                  "additionalProperties" :false)))
+      (%js "anyOf" (coerce (append (list (reply "content" "tool_calls")
+                                         (reply "tool_calls"))
+                                   (unless (eq tool-choice :required)
+                                     (list (reply "content"))))
+                           'vector)))))
 
 ;;; Thinking. A chat template that opens a reasoning block in its generation
 ;;; prompt (Qwen3, Nemotron with enable_thinking: "...assistant\n<think>\n")
@@ -344,29 +354,46 @@ USE-HEURISTIC-TEMPLATE restart."
       (multiple-value-bind (finish parts) (%parse-reply-text text tools)
         (values finish (append think-parts parts))))))
 
+(defun %named-p (obj)
+  (and (hash-table-p obj)
+       (let ((name (gethash "name" obj)))
+         (and name (not (eq name :null)) (plusp (length (%str name)))))))
+
+(defun %tool-call-part (obj)
+  "An LLM-TOOL-CALL-PART for OBJ, a decoded {name, arguments}."
+  (make-llm-tool-call-part
+   :id (%tool-call-id)
+   :name (%str (gethash "name" obj))
+   :arguments (let ((a (gethash "arguments" obj)))
+                (cond
+                  ((or (null a) (eq a :null)) "{}")
+                  ((stringp a) a)
+                  (t (stack-json:encode a))))))
+
 (defun %parse-reply-text (text tools)
+  "→ (values finish parts) of a reply: {content?, tool_calls} (#18), the
+older {name, arguments}, {content}, or else the raw text."
   (if (null tools)
       (values :stop (list (make-llm-text-part :text (or text ""))))
-      (let ((obj (ignore-errors
-                   (stack-json:decode
-                    (string-trim '(#\Space #\Tab #\Newline #\Return)
-                                 (or text ""))))))
+      (let* ((obj (ignore-errors
+                    (stack-json:decode
+                     (string-trim '(#\Space #\Tab #\Newline #\Return)
+                                  (or text "")))))
+             (calls (and (hash-table-p obj)
+                         (let ((c (gethash "tool_calls" obj)))
+                           (and (typep c 'sequence) (not (stringp c))
+                                (remove-if-not #'%named-p (coerce c 'list))))))
+             (content (and (hash-table-p obj) (%str (gethash "content" obj)))))
         (cond
-          ((and (hash-table-p obj)
-                (let ((name (gethash "name" obj)))
-                  (and name (not (eq name :null)) (plusp (length (%str name))))))
+          (calls
            (values :tool-use
-                   (list (make-llm-tool-call-part
-                          :id (%tool-call-id)
-                          :name (%str (gethash "name" obj))
-                          :arguments (let ((a (gethash "arguments" obj)))
-                                       (cond
-                                         ((or (null a) (eq a :null)) "{}")
-                                         ((stringp a) a)
-                                         (t (stack-json:encode a))))))))
+                   (append (and (plusp (length content))
+                                (list (make-llm-text-part :text content)))
+                           (mapcar #'%tool-call-part calls))))
+          ((%named-p obj)
+           (values :tool-use (list (%tool-call-part obj))))
           ((and (hash-table-p obj) (nth-value 1 (gethash "content" obj)))
-           (values :stop
-                   (list (make-llm-text-part :text (%str (gethash "content" obj))))))
+           (values :stop (list (make-llm-text-part :text content))))
           (t (values :stop (list (make-llm-text-part :text (or text "")))))))))
 
 (defun %max-tokens (backend settings)

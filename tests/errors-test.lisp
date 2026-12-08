@@ -176,3 +176,38 @@
          (c (llm-backend-llama-cpp::llama-cpp-llm-error original)))
     (ok (eq original (llm-error-cause c)))
     (ok (eq original (llm-backend-llama-cpp:llama-cpp-error-cause c)))))
+
+(deftest tools-grammar-runs-in-llama-cpp
+  ;; #18: llama.cpp takes the {content, tool_calls} grammar, and a reply under
+  ;; it parses to text and / or calls of the given tools.
+  (let ((path (or (%chat-model-path)
+                  (let ((p (uiop:getenv "LLAMA_CPP_TEST_MODEL")))
+                    (and p (plusp (length p)) (probe-file p) p)))))
+    (if (null path)
+        (skip "needs LLAMA_CPP_TEST_CHAT_MODEL or LLAMA_CPP_TEST_MODEL (a GGUF)")
+        (let ((b (llm-backend-llama-cpp:make-llama-cpp-backend :model-path path :n-ctx 1024))
+              (tools (list (make-llm-tool
+                            :name "read"
+                            :description "Read a file"
+                            :parameters (let ((h (make-hash-table :test 'equal))
+                                              (props (make-hash-table :test 'equal))
+                                              (s (make-hash-table :test 'equal)))
+                                          (setf (gethash "type" s) "string"
+                                                (gethash "path" props) s
+                                                (gethash "type" h) "object"
+                                                (gethash "properties" h) props
+                                                (gethash "required" h) #("path"))
+                                          h))
+                           (make-llm-tool :name "run_tests" :description "Run the tests"))))
+          (unwind-protect
+               (let ((r (generate b "The tests fail. Find out why."
+                                  :tools tools
+                                  :settings (llm-backend-llama-cpp:llama-cpp-settings
+                                             :max-tokens 400))))
+                 (ok (typep r 'llm-response))
+                 (ok (every (lambda (c) (member (llm-tool-call-part-name c) '("read" "run_tests")
+                                                :test #'string=))
+                            (llm-response-tool-calls r))
+                     (format nil "finish ~s, parts ~s" (llm-response-finish-reason r)
+                             (llm-response-parts r))))
+            (llm-backend-llama-cpp:close-llama-cpp-backend b))))))

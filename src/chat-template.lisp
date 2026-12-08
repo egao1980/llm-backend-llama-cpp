@@ -95,7 +95,7 @@ Jinja source string."
 (defun %tools-preamble (tools)
   (when tools
     (with-output-to-string (o)
-      (write-line "Available tools. Reply with JSON {\"name\":\"...\",\"arguments\":{...}} to call one, or {\"content\":\"...\"} to answer." o)
+      (write-line "Available tools. Reply with JSON: {\"content\":\"...\",\"tool_calls\":[{\"name\":\"...\",\"arguments\":{...}}]} to call tools (content optional), or {\"content\":\"...\"} to answer." o)
       (dolist (tool tools)
         (format o "- ~a~@[: ~a~]~%"
                 (llm-tool-name tool)
