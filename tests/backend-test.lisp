@@ -454,3 +454,14 @@ Hello"))
         (ok (eq :tool-use (llm-response-finish-reason r)))
         (ok (and (llm-text-part-p (first seen)) (equal "ok" (llm-text-part-text (first seen)))))
         (ok (llm-tool-call-part-p (second seen)))))))
+
+;;; #20: the context window is the engine's n-ctx.
+
+(deftest context-window-is-n-ctx
+  (ok (eql 8192 (context-window
+                 (llm-backend-llama-cpp:make-llama-cpp-backend :model-path "/m" :n-ctx 8192)
+                 nil)))
+  (ok (eql 2048 (context-window
+                 (llm-backend-llama-cpp:make-llama-cpp-backend :model-path "/m")
+                 "/m"))
+      "the default n-ctx the engine loads with"))

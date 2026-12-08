@@ -65,8 +65,9 @@ Jinja source string."
         (%trim-right-nl
          (with-output-to-string (o)
            (dolist (c calls)
-             (format o "{\"name\":~s,\"arguments\":~a}~%"
-                     (llm-tool-call-part-name c)
+             (format o "{\"name\":~a,\"arguments\":~a}~%"
+                     (stack-json:encode (or (llm-tool-call-part-name c) "")
+                                        :ensure-ascii nil)
                      (or (llm-tool-call-part-arguments c) "{}")))))
         (or (turn-text turn) ""))))
 

@@ -557,3 +557,8 @@ FINISH flushes what is held back."
                                     :index i))
          :model (or model (backend-model backend))
          :usage (make-llm-usage :input-tokens tokens :total-tokens tokens)))))))
+
+(defmethod context-window ((backend llama-cpp-backend) model)
+  "The n-ctx the engine loads with (#20); MODEL is this backend's one model."
+  (declare (ignore model))
+  (or (llama-cpp-n-ctx backend) (call-next-method)))

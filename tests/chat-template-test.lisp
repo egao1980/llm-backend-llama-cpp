@@ -64,3 +64,15 @@
                'llm-error))
   (ok (signals (llm-backend-llama-cpp:apply-chat-template (user-turn "hi") :template :gguf)
                'llm-error)))
+
+;;; #8: an assistant tool call in the template is JSON.
+
+(deftest apply-plain-tool-call-is-json
+  (let ((s (llm-backend-llama-cpp:apply-chat-template
+            (list (user-turn "add")
+                  (make-llm-turn :role :assistant
+                                 :parts (list (make-llm-tool-call-part
+                                               :id "c1" :name (format nil "a~%b")
+                                               :arguments "{\"a\":1}"))))
+            :template :plain)))
+    (ok (search "{\"name\":\"a\\nb\",\"arguments\":{\"a\":1}}" s) s)))
