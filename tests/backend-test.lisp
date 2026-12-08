@@ -386,3 +386,71 @@ Hello"))
                                      (generate b "hi")))))))
     (mapc #'bt:join-thread threads)
     (ok (not overlap) "no two completions at once on one backend")))
+
+;;; #18: a reply may carry text and then calls, so a small model that starts
+;;; with its plan can still call: {"content": ..., "tool_calls": [...]}.
+
+(defun %grammar-for (tools &optional tool-choice)
+  (let ((box (list nil)))
+    (%with-fake
+      (let ((llm-backend-llama-cpp:*complete-fn* (%capture-complete "{\"content\":\"x\"}" box)))
+        (generate (%backend) "go" :tools tools :tool-choice tool-choice)
+        (getf (car box) :grammar)))))
+
+(deftest tools-grammar-allows-text-then-calls
+  (let ((g (%grammar-for (list (make-llm-tool :name "sum") (make-llm-tool :name "bash")))))
+    (ok (search "tool_calls" g) "the grammar has a calls list")
+    ;; the object with both: the text comes first, so narration can lead to calls
+    (let ((rule (find-if (lambda (line)
+                           (and (search "-content-kv" line) (search "-tool-calls-kv" line)))
+                         (uiop:split-string g :separator '(#\Newline)))))
+      (ok rule "one object holds content and tool_calls")
+      (ok (and rule (< (search "-content-kv" rule) (search "-tool-calls-kv" rule)))
+          "content before tool_calls"))))
+
+(deftest tools-required-grammar-has-no-text-only-reply
+  (let* ((tools (list (make-llm-tool :name "sum")))
+         (auto (llm-backend-llama-cpp::%tools-output-schema tools :auto))
+         (required (llm-backend-llama-cpp::%tools-output-schema tools :required)))
+    (flet ((alts (s) (coerce (gethash "anyOf" s) 'list))
+           (requires (o) (coerce (gethash "required" o) 'list)))
+      (ok (= 3 (length (alts auto))))
+      (ok (= 2 (length (alts required))))
+      (ok (find '("content") (alts auto) :key #'requires :test #'equal))
+      (ok (notany (lambda (o) (equal '("content") (requires o))) (alts required))))))
+
+(deftest text-then-calls-reply-parses-to-parts
+  (%with-fake
+    (let* ((llm-backend-llama-cpp:*complete-fn*
+             (%capture-complete "{\"content\": \"Running tests\", \"tool_calls\": [{\"name\": \"sum\", \"arguments\": {\"a\": 1}}, {\"name\": \"bash\", \"arguments\": {}}]}"))
+           (r (generate (%backend) "go" :tools (list (make-llm-tool :name "sum")
+                                                     (make-llm-tool :name "bash"))))
+           (calls (llm-response-tool-calls r)))
+      (ok (eq :tool-use (llm-response-finish-reason r)))
+      (ok (equal "Running tests" (llm-response-text r)))
+      (ok (equal '("sum" "bash") (mapcar #'llm-tool-call-part-name calls)))
+      (ok (search "\"a\":1" (llm-tool-call-part-arguments (first calls))))
+      (ok (equal "{}" (llm-tool-call-part-arguments (second calls))))
+      (ok (string/= (llm-tool-call-part-id (first calls)) (llm-tool-call-part-id (second calls))))
+      (ok (llm-text-part-p (first (llm-response-parts r))) "text first"))))
+
+(deftest calls-only-reply-parses
+  (%with-fake
+    (let* ((llm-backend-llama-cpp:*complete-fn*
+             (%capture-complete "{\"tool_calls\":[{\"name\":\"sum\",\"arguments\":{\"a\":2}}]}"))
+           (r (generate (%backend) "go" :tools (list (make-llm-tool :name "sum")))))
+      (ok (eq :tool-use (llm-response-finish-reason r)))
+      (ok (= 1 (length (llm-response-tool-calls r))))
+      (ok (notany #'llm-text-part-p (llm-response-parts r))))))
+
+(deftest stream-text-then-calls
+  (let ((seen '()))
+    (%with-fake
+      (let* ((llm-backend-llama-cpp:*complete-fn*
+               (%capture-complete "{\"content\":\"ok\",\"tool_calls\":[{\"name\":\"sum\",\"arguments\":{}}]}"))
+             (r (stream-generate (%backend) "go" :tools (list (make-llm-tool :name "sum"))
+                                 :on-part (lambda (p) (push p seen)))))
+        (setf seen (reverse seen))
+        (ok (eq :tool-use (llm-response-finish-reason r)))
+        (ok (and (llm-text-part-p (first seen)) (equal "ok" (llm-text-part-text (first seen)))))
+        (ok (llm-tool-call-part-p (second seen)))))))

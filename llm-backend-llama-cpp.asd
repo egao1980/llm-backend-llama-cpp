@@ -1,10 +1,11 @@
 (defsystem "llm-backend-llama-cpp"
-  :version "0.4.0"
+  :version "0.4.1"
   :description "llm-protocol backend over llama-cpp (ggml-org/llama.cpp)"
   :author "egao1980"
   :license "MIT"
   :depends-on ((:version "llm-protocol" "0.9.0")
-               (:version "llama-cpp" "0.2.4")
+               ;; 0.3.0: whole UTF-8 stream pieces, non-local exit from :on-token
+               (:version "llama-cpp" "0.3.0")
                (:version "template-backend-jinja" "0.2.0")
                (:version "template-protocol" "0.2.4")
                "json-protocol"
