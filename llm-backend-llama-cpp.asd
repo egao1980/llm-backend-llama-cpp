@@ -1,7 +1,7 @@
 (defsystem "llm-backend-llama-cpp"
   :version "0.4.2"
   :description "llm-protocol backend over llama-cpp (ggml-org/llama.cpp)"
-  :author "egao1980"
+  :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ((:version "llm-protocol" "0.9.0")
                ;; 0.3.0: whole UTF-8 stream pieces, non-local exit from :on-token
