@@ -26,7 +26,8 @@
   :in-order-to ((test-op (test-op "llm-backend-llama-cpp/tests"))))
 
 (defsystem "llm-backend-llama-cpp/tests"
-  :depends-on ("llm-backend-llama-cpp" "llm-protocol/capability" "rove")
+  :depends-on ("llm-backend-llama-cpp" "llm-protocol/capability"
+               (:version "rove" "0.15.1") (:version "rove-fixtures" "0.1.2"))
   :pathname "tests"
   :serial t
   :components ((:file "package")
