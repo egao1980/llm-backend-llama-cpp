@@ -8,8 +8,8 @@ on:
   workflow_dispatch:
 
 # Composed (not thin test-system.yml): consumer install of llama-cpp linux/amd64
-# pulls a 1.7GB CUDA+Vulkan gzip. scripts/ci/pre-install.lisp stream-extracts
-# it. The ci action's later dynamic-space-size wins over a PATH ros wrapper,
+# pulls a 1.7GB CUDA+Vulkan gzip. The shared client extracts the layer.
+# The ci action's later dynamic-space-size wins over a PATH ros wrapper,
 # so the heap has to be this input (8192). macOS stays at 4096 (small layer,
 # smaller runner).
 jobs:
