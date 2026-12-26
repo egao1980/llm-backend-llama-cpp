@@ -14,11 +14,8 @@ on:
         default: "latest"
         type: string
 
-# Composed (not thin publish-source.yml). Publish installs llama-cpp before
-# any pre-publish hook, so scripts/ci/pre-install.lisp does not run.
-# chipz:decompress of the 1.7GB linux/amd64 layer then requests a 4GB output
-# vector: 4096 and 8192 both heap-exhaust. 12288 finishes that gunzip;
-# 16384 leaves room for the client image already in the process.
+# Keep the existing heap allowance for publishing with the large
+# linux/amd64 llama-cpp layer.
 jobs:
   publish:
     runs-on: ubuntu-latest
