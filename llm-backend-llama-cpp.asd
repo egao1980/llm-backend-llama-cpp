@@ -1,15 +1,14 @@
 (defsystem "llm-backend-llama-cpp"
-  :version "0.4.2"
+  :version "0.4.3"
   :description "llm-protocol backend over llama-cpp (ggml-org/llama.cpp)"
   :author "Nikolai Matiushev"
   :license "MIT"
-  :depends-on ((:version "llm-protocol" "0.9.0")
+  :depends-on ((:version "llm-protocol" "0.14.1")
                ;; 0.3.0: whole UTF-8 stream pieces, non-local exit from :on-token
                (:version "llama-cpp" "0.3.0")
                (:version "template-backend-jinja" "0.2.0")
                (:version "template-protocol" "0.2.4")
-               "json-protocol"
-               "json-backend-jzon"
+               (:version "json-protocol" "0.22.0")
                ;; 0.4.0: one call at a time on the engine
                "bordeaux-threads")
   :properties
